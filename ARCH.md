@@ -8,14 +8,14 @@
 
 ## 1. Overview
 
-There is a single brush (**Splat**, `Tool::Splat`) with a toggleable glue mode:
+The painting brush is **Splat** (`Tool::Splat`) with a toggleable glue mode:
 
 - **Glue mode (default: on)** — the stroke is rasterized into a 2D mask during the drag; on release the entire region becomes **one** cloud of splats whose depth adjusts to a Shepard sheet built from **pre-stroke** splats under the brush (camera plane as prior). Where there is no cloud, stays on the camera plane.
 - **No-glue mode** — **live 3D emission** during the drag (press + each move), no 2D canvas and no commit on release. Each stamp builds a synthetic footprint (disk) and calls `emitSplatCloud`.
 
 Color lives per splat (not per voxel) and survives orbit (model space).
 
-Besides the painting brush, the toolbar includes the **Eraser** (`Tool::Erase`): erases **visible** splats within a **view-along shell** (side disk × depth), reducing opacity per pass and **compacting** on stroke release (see §5.4). No undo/redo and no exact occlusion (no depth buffer) — like the remaining tools.
+The modifier tools — **Flatten** (`Tool::Flatten`), **Smooth** (`Tool::Smooth`) and **Eraser** (`Tool::Erase`) — share the Glue two-phase shape: during the drag they only paint a translucent-blue region on the Canvas (with a solid dark-blue outline, see §5.4); on release the effect is applied **once** to the whole region, selected by screen projection + distance behind the visible front. No undo/redo and no exact occlusion (no depth buffer) — like the remaining tools.
 
 ---
 
@@ -60,7 +60,8 @@ src/
   splat.hpp                    struct Splat + covariance(quat,scale) + combineSplats
   splat_config.hpp             splat constants (cell, cap, tile, flat, defaults)
   splat_volume.hpp/.cpp        SplatVolume: spatial buckets, emitSeeds, dirty, bounds, removeCulled
-  splat_erase.hpp              Qt-free Eraser core (view-along shell + falloff)
+  splat_modifier.hpp           Qt-free two-phase modifier core (EDT weight, front raster, behind-front bands)
+  splat_smooth.hpp             Qt-free Smooth core (neighbour grid + densify)
   splat_glue.hpp               Qt-free Glue core (projection, sampling, Shepard sheet)
   splat_oracle.hpp             per-splat oracle (normal/AO from hidden SDF)
   sdf.hpp/.cpp                 SDF math (capsule, gradient) — oracle core
@@ -83,7 +84,8 @@ tests/
   splat_cover_gate.cpp         Fill+Flow+Density → coverage
   splat_normal_gate.cpp        normals + relief cap per dab
   splat_sdf_oracle_gate.cpp    hidden SDF oracle (normals/AO + cube regression)
-  splat_erase_gate.cpp         Eraser: shell (inShell/falloff) + removeCulled (AABB)
+  splat_modifier_gate.cpp      Modifier core: EDT weight, front raster at a step, carve scenario
+  splat_erase_gate.cpp         Eraser: behind-front band + one-shot cut + removeCulled (AABB)
   sdf_region_gate.cpp          stampRegion (oracle core) extrude 1:1
 ```
 
@@ -147,17 +149,18 @@ Each stamp builds a synthetic footprint — square raster `(2r+1)²` (device px,
 
 `uploadSplatDirty` (new tail only → staging ring → persistent buffer) → `splat_init.comp` (depth + index) → `splat_sort.comp` (**global bitonic** back-to-front, multi-dispatch, no per-tile cap) → render pass { `drawSplats` (alpha-blend, depth off), sphere, marker, overlay, cursor guide, brush preview, glue guide }. Global sort eliminates per-tile cap and non-deterministic order; re-orders each frame (O(N log²N)).
 
-### 5.4 Eraser (erase by shell, compact on release)
+### 5.4 Modifier tools (two-phase stroke: paint region, apply once on release)
 
-`PlaneRenderer::eraseStamp` (`main_window.cpp`, called per stamp during stroke) reduces **opacity** of splats within a **view-along shell** (`src/splat_erase.hpp`, Qt-free):
-- center = cursor ray intersection with frozen **camera-facing** plane at press; axis is **view direction** in model space (into scene, opposite plane normal `modelInv·(0,0,1)`) — same march as Smooth;
-- `R = ringPx · worldPerPx(hitDepth,H)` (Size); `depth = Depth · R`;
-- a splat is selected if `lateral ≤ R` and `-frontTol ≤ along ≤ depth` (`along = dot(p−centro, axis)`, positive inward); `frontTol = kEraseFrontTolScale·kCellSize`; `Rbound = sqrt(R² + max(depth,frontTol)²) + frontTol` covers shell;
-- `falloff = (1−t)²(1+2t)`, `t = min(1, lateral/R)` (**lateral distance only**, to not blur at depth boundary);
-- `sp.opacity = max(0, sp.opacity − Force·falloff)`; `kEraseMaxPerStamp` limits number of splats mutated per stamp (silent drop above cap);
-- `syncMirrorDirtyCells` now also syncs `opacity` (besides `pos`).
+Flatten/Smooth/Erase follow the Glue shape (`src/splat_modifier.hpp`, Qt-free; `PlaneRenderer::commitModifierStroke` in `main_window.cpp`, dispatched from `startNextFrame` via `PendingKind::Modifier`):
 
-On **release**, `PlaneRenderer::eraseFinish` calls `SplatLayers::removeCulledActive(kEraseCullEps)`: the **active layer** `SplatVolume` compacts (deletes splats with `opacity ≤ eps`, removes empty buckets, updates `m_count` and **recalculates AABB**) and `relayout()` **rebuilds** composite from surviving buckets, indexed by **emit bucket key** (not `pos`) to preserve `bucket[i] ↔ localIndex[key][i]` pairing. `compositeUploaded = 0` forces full re-upload next frame (tail path of `uploadSplatDirty`). Other layers untouched. If active becomes empty, its AABB invalid and its contribution to `sceneRadiusVisible()` disappears.
+- **Drag** — press freezes tool kind, `strength`, `eraseDepth`, `smoothFill` and the screen-constant brush radius (`brushRadius·dpr`); the drag only paints hard translucent-blue disks on the Canvas in flat/max compositing (`Canvas::stamp(..., maxComposite=true)`: alpha = max(dst, stamp), so overlap never saturates), outlined in solid dark blue from the Canvas contour (`mask::alphaBounds`/`extractContours` with `alphaMin=0`, CPU line pipeline). **Nothing changes until release.**
+- **Commit (once, deferred)** — `edt = mask::signedDistanceField(raster, 0)`; per-pixel weight `w` from the inside distance (`u = clamp(−edt/featherPx)`, smoothstep; feather = frozen brush radius). Candidates = active-layer splats whose centre projects inside the region (`edt ≤ 0`, not behind the camera), enumerated over all buckets in sorted-key order. The **front raster** is built per pixel over the stroke bbox from the pre-stroke candidates (depth = `dot(pos, nView)`, larger = closer; coverage tol = max(projected radius, 4px)), so every candidate is its own front witness and surface steps stay sharp. `behind = frontDepth(px) − dot(pos, nView)` decides the band; the SDF oracle is never consulted (it is stale after any modifier move/carve).
+- **Erase** — affected iff `−frontTol ≤ behind ≤ eraseDepth · R_splat` (`R_splat = brushRadiusPx · worldPerPx(camDepth)`, `frontTol = kEraseFrontTolScale·kCellSize`): `opacity = max(0, opacity − strength·w)` once, then `eraseFinish` compaction (below). One stroke never deepens its own band; re-stroking re-captures the new front and carves deeper.
+- **Flatten** — moves only the **front layer** (`behind ≤ frontTol + maxScale`); the plane is a single PCA plane per stroke from the affected front splats (fallback: camera-facing plane through their centroid); `pos −= n·(signedDist · strength · w)` once (strength ≤ 1 never overshoots).
+- **Smooth** — front layer only, one snapshot (Jacobi) step: local mean-plane projection + tangential relax (`kSmoothTangential`), scaled by `strength·w`, step clamped to `kSmoothStepMaxScale · R_splat`; `Rn` is one value from the affected set's median camera depth. Fill candidates are computed from the pre-move snapshot (sources = affected front splats), emitted after the move pass bounded by `kSmoothMaxFillPerStroke` and `remainingCapacity()`, copying source appearance. Deeper splats count as 3D neighbourhood context but never move.
+- Mutations go through `SplatVolume::modifyAll` (iterate-and-mutate-all; the **original emission bucket key** is marked dirty, preserving the `bucket[i] ↔ localIndex[key][i]` composite pairing) and `syncMirrorDirtyCells()` (Erase syncs first, then compacts; the compaction `relayout()` supersedes the sync when splats were culled).
+
+On commit, `PlaneRenderer::eraseFinish` calls `SplatLayers::removeCulledActive(kEraseCullEps)`: the **active layer** `SplatVolume` compacts (deletes splats with `opacity ≤ eps`, removes empty buckets, updates `m_count` and **recalculates AABB**) and `relayout()` **rebuilds** composite from surviving buckets, indexed by **emit bucket key** (not `pos`) to preserve `bucket[i] ↔ localIndex[key][i]` pairing. `compositeUploaded = 0` forces full re-upload next frame (tail path of `uploadSplatDirty`). Other layers untouched. If active becomes empty, its AABB invalid and its contribution to `sceneRadiusVisible()` disappears.
 
 ---
 
@@ -190,13 +193,13 @@ See §5.3. Camera/orbit is same `modelMatrix` (orbit around 3D cursor); framebuf
 
 ## 8. Constants
 
-Splat constants live in `src/splat_config.hpp` (spatial cell, cap `kMaxSplats`, tile, `kFlat`, slider defaults, `kSeedStep`; and Eraser: `kEraseStrengthDefault`, `kEraseDepthDefault`, `kEraseCullEps`, `kEraseMaxPerStamp`, `kEraseFrontTolScale`). Hidden SDF oracle constants live in `src/sdf_config.hpp` (`kVoxelSize`, `kHalo`, `kEmpty`, `kBrick`, `kEps`, `kSurfBand`). Shader receives sizes at runtime via UBO.
+Splat constants live in `src/splat_config.hpp` (spatial cell, cap `kMaxSplats`, tile, `kFlat`, slider defaults, `kSeedStep`; Eraser: `kEraseStrengthDefault`, `kEraseDepthDefault`, `kEraseCullEps`, `kEraseFrontTolScale`; Smooth fill: `kSmoothMaxFillPerStroke`). Hidden SDF oracle constants live in `src/sdf_config.hpp` (`kVoxelSize`, `kHalo`, `kEmpty`, `kBrick`, `kEps`, `kSurfBand`). Shader receives sizes at runtime via UBO.
 
 ---
 
 ## 9. Gates
 
-Qt-free gates (no Qt, no Vulkan), each exits 0 on success: `splat_volume_gate`, `splat_covariance_gate`, `splat_spray_gate`, `splat_project_gate`, `splat_frame_gate`, `splat_glue_gate`, `splat_seed_gate`, `splat_cover_gate`, `splat_normal_gate`, `splat_sdf_oracle_gate`, `splat_erase_gate` (validates `inShell`/`lateralFalloff` + `removeCulled`), `splat_layers_gate` (validates layer model: single-layer regression, tail append, active-at-end, visibility/rebase, dirty mapping, compaction, global cap, determinism), `project_gate` (validates the `.yousplash` codec: layer/splat/oracle round-trip, byte-identical re-serialization, transactional CRC/version/length rejection, restore), `sdf_region_gate` (validates `stampRegion`, oracle core).
+Qt-free gates (no Qt, no Vulkan), each exits 0 on success: `splat_volume_gate`, `splat_covariance_gate`, `splat_spray_gate`, `splat_project_gate`, `splat_frame_gate`, `splat_glue_gate`, `splat_seed_gate`, `splat_cover_gate`, `splat_normal_gate`, `splat_sdf_oracle_gate`, `splat_modifier_gate` (validates the two-phase modifier core: EDT weight, front raster at a depth step, carve scenario, front-layer exclusion, determinism), `splat_erase_gate` (validates the behind-front erase band + one-shot cut + `removeCulled`), `splat_layers_gate` (validates layer model: single-layer regression, tail append, active-at-end, visibility/rebase, dirty mapping, compaction, global cap, determinism), `project_gate` (validates the `.yousplash` codec: layer/splat/oracle round-trip, byte-identical re-serialization, transactional CRC/version/length rejection, restore), `sdf_region_gate` (validates `stampRegion`, oracle core).
 
 ---
 
@@ -208,7 +211,7 @@ Qt-free gates (no Qt, no Vulkan), each exits 0 on success: `splat_volume_gate`, 
 - Hover marker (`updateHover`) traces splats but stays **dormant** (not shown) until hover is wired to splats — out of scope.
 - Dead functions in `sdf_volume.cpp` remain as oracle core (trimming is optional follow-up).
 - Selection/transformation over splats not reimplemented (select-transform SDF was removed with SDF render path).
-- Eraser: **incremental/delta compaction** (today only on release, with full mirror re-upload) and **undo/redo** remain as follow-ups; no exact occlusion (erases along view until depth, not just front surface).
+- Modifier tools: **incremental/delta compaction** (today only on commit, with full mirror re-upload when splats are culled) and **undo/redo** remain as follow-ups; candidate enumeration is O(active layer) per commit (bucket-AABB prune only if measured); the SDF oracle is not rebuilt on modifier commits (pre-existing stale-oracle behaviour). Erase carves a bounded band behind the visible front, so repeated strokes carve deeper layer by layer.
 - Layers: only **flat** layers (no groups/folders); no layer opacity/blend nor duplication. Cap `kMaxSplats` is **global**, so one layer can exhaust others' budget (prototype limitation, consistent with current cap). A visibility/active/reorder change forces a **full composite re-upload** (rare, acceptable in on-demand render). Each layer has its **SDF oracle** (`SdfVolume`): bricks only allocated where painted, but for many heavy layers memory can grow — mitigation is moving to a **shared** oracle that follows active (follow-up). Painting on hidden layer does *auto-show* (documented policy; alternative "block" may be revisited).
 
 ---

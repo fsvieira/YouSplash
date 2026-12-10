@@ -116,6 +116,56 @@ static void testDeterminism() {
     }
 }
 
+static void testModifyAll() {
+    std::printf("--- modifyAll: iterate-and-mutate-all (original-bucket dirty) ---\n");
+    SplatVolume vol;
+    // Cell = 0.02: splat 0 lives in cell x=0, splat 1 starts in cell x=0 too
+    // (0.005) but is MOVED across the boundary into cell x=1's territory;
+    // splat 2 is far away and untouched.
+    std::vector<SplatSeed> seeds{
+        mk(0.0f, 0.0f, 0.0f, 0.01f, 1.0f),
+        mk(0.005f, 0.0f, 0.0f, 0.01f, 1.0f),
+        mk(0.5f, 0.5f, 0.5f, 0.01f, 1.0f),
+    };
+    CHECK(vol.emitSeeds(seeds.data(), int(seeds.size())) == 3, "modifyAll: 3 emitted");
+    vol.clearDirty();
+
+    const int64_t homeKey = SplatVolume::packCellKey(0, 0, 0);
+    const int changed = vol.modifyAll([&](int64_t key, size_t index, Splat &sp) -> bool {
+        // The key/index handed to the mutation must address this very splat.
+        if (key == homeKey && sp.pos[0] < 0.01f) {
+            if (index == 0) {
+                sp.opacity = 0.25f; // in-place change, no move
+            } else {
+                sp.pos[0] = 0.05f; // move across a cell boundary
+            }
+            return true;
+        }
+        return false;
+    });
+    CHECK(changed == 2, "modifyAll: exactly the 2 selected splats changed");
+    CHECK(vol.dirtyCells().count(homeKey) == 1,
+          "modifyAll: ORIGINAL emission bucket marked dirty");
+    CHECK(vol.dirtyCells().size() == 1,
+          "modifyAll: no dirty key recomputed from the moved position");
+    // Bucket pairing preserved: the moved splat stays in its emission bucket
+    // (count and order unchanged), only its fields changed.
+    const auto bit = vol.buckets().find(homeKey);
+    CHECK(bit != vol.buckets().end() && bit->second.size() == 2,
+          "modifyAll: moved splat stays in its emission bucket");
+    CHECK(bit != vol.buckets().end() && std::fabs(bit->second[1].pos[0] - 0.05f) < 1e-6f,
+          "modifyAll: moved splat lands at its new position in the old bucket");
+    CHECK(bit != vol.buckets().end() && std::fabs(bit->second[0].opacity - 0.25f) < 1e-6f,
+          "modifyAll: unmoved splat mutated in place");
+    CHECK(vol.totalSplats() == 3, "modifyAll: count unchanged");
+
+    // A mutation that changes nothing flags nothing.
+    vol.clearDirty();
+    const int none = vol.modifyAll([](int64_t, size_t, Splat &) -> bool { return false; });
+    CHECK(none == 0 && vol.dirtyCells().empty(),
+          "modifyAll: no-change pass returns 0 and marks nothing dirty");
+}
+
 static void testPackRoundtrip() {
     std::printf("--- cell-key packing round-trips (incl. negatives) ---\n");
     const int coords[][3] = { {0, 0, 0}, {1, -1, 5}, {-100, 200, -300}, {12345, -6789, 4242} };
@@ -132,6 +182,7 @@ int main() {
     testBoundsGrow();
     testCap();
     testDeterminism();
+    testModifyAll();
     testPackRoundtrip();
 
     if (g_fail == 0) {

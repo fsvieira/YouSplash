@@ -8,7 +8,7 @@
 // line collapses to a single contour (the raster already dedups).
 //
 // Pipeline (all on `const uint8_t* rgba`, tightly packed RGBA8, w*h*4 bytes):
-//   1. Threshold  — binary mask `alpha > 127`.
+//   1. Threshold  — binary mask `alpha > alphaMin` (127 by default).
 //   2. Components — 8-connected labeling (a foreground neighbour is always in
 //      the same component, so the outer ring of one blob never leaks into another).
 //   3. Contour    — Moore-neighbor boundary tracing (outer ring) per component.
@@ -157,7 +157,8 @@ inline void edt2d(const float *f, int w, int h, float *out) {
 // polyline per 8-connected foreground component (empty when there is no
 // content). The polylines are NOT closed (the last point is adjacent to the
 // first); callers that need a closed loop can append `front()`.
-inline std::vector<std::vector<Pt2>> extractContours(const uint8_t *rgba, int w, int h) {
+inline std::vector<std::vector<Pt2>> extractContours(const uint8_t *rgba, int w, int h,
+                                                     int alphaMin = 127) {
     std::vector<std::vector<Pt2>> result;
     if (!rgba || w <= 0 || h <= 0)
         return result;
@@ -165,7 +166,7 @@ inline std::vector<std::vector<Pt2>> extractContours(const uint8_t *rgba, int w,
     const int n = w * h;
     std::vector<uint8_t> fg(size_t(n), 0);
     for (int i = 0; i < n; ++i)
-        fg[size_t(i)] = (rgba[size_t(i) * 4 + 3] > 127) ? 1 : 0;
+        fg[size_t(i)] = (rgba[size_t(i) * 4 + 3] > alphaMin) ? 1 : 0;
 
     // 8-connected component labeling; remember the first (raster-order) pixel of
     // each component as the Moore-tracing start.
@@ -278,9 +279,11 @@ inline std::vector<std::vector<Pt2>> extractContours(const uint8_t *rgba, int w,
     return result;
 }
 
-// Tight bounding box (inclusive) of the foreground mask (`alpha > 127`), in
-// device pixels. Returns false when there is no foreground (x0..y1 untouched).
-inline bool alphaBounds(const uint8_t *rgba, int w, int h, int &x0, int &y0, int &x1, int &y1) {
+// Tight bounding box (inclusive) of the foreground mask (`alpha > alphaMin`,
+// 127 by default), in device pixels. Returns false when there is no foreground
+// (x0..y1 untouched).
+inline bool alphaBounds(const uint8_t *rgba, int w, int h, int &x0, int &y0, int &x1, int &y1,
+                        int alphaMin = 127) {
     x0 = w;
     y0 = h;
     x1 = -1;
@@ -290,7 +293,7 @@ inline bool alphaBounds(const uint8_t *rgba, int w, int h, int &x0, int &y0, int
     for (int y = 0; y < h; ++y) {
         const uint8_t *row = rgba + size_t(y) * size_t(w) * 4;
         for (int x = 0; x < w; ++x) {
-            if (row[size_t(x) * 4 + 3] > 127) {
+            if (row[size_t(x) * 4 + 3] > alphaMin) {
                 if (x < x0) x0 = x;
                 if (x > x1) x1 = x;
                 if (y < y0) y0 = y;

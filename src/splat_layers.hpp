@@ -89,6 +89,13 @@ public:
     void modifyActiveInRadius(const float p[3], float R, Fn &&mutate) {
         activeVolume().modifyInRadius(p, R, static_cast<Fn &&>(mutate));
     }
+    // Delegate an iterate-and-mutate-all pass to the active volume (the
+    // two-phase modifier commit). Same (key, index, splat) -> changed contract
+    // as SplatVolume::modifyAll; returns the number of splats changed.
+    template <typename Fn>
+    int modifyActiveAll(Fn &&mutate) {
+        return activeVolume().modifyAll(static_cast<Fn &&>(mutate));
+    }
     // Compact the active volume (drop splats <= opacityEps) and relayout the
     // composite (forces a full re-upload). Returns the number removed.
     int removeCulledActive(float opacityEps);

@@ -119,18 +119,21 @@ inline constexpr float kSmoothNeighborScale  = 0.5f;  // Rn = max(scale * R, 4*k
 inline constexpr int   kSmoothTargetNeighborsMax = 8; // neighbours target at fill = 1
 inline constexpr int   kSmoothEmitPerSplat    = 2;    // new splats per sparse source
 inline constexpr float kSmoothEmitRadiusScale = 0.6f; // emit offset <= scale * Rn
+// Per-stroke fill cap for the two-phase Smooth commit (one-shot on release):
+// sized near kMaxSplatsPerStroke, replacing the old per-stamp budget now
+// that a whole drag becomes a single snapshot step.
+inline constexpr int   kSmoothMaxFillPerStroke = 8192;
 
 // --- Eraser (Eraser) ------------------------------------------------------
-// The eraser lowers each selected splat's opacity by strength * falloff within a
-// view-axis shell (lateral disk of radius R extruded from a small front
-// tolerance to `depth = Profundidade * R` into the scene). On mouse-up the
-// splats at/below kEraseCullEps are physically removed (compaction) and the GPU
-// mirror is rebuilt. Qt-free tunables shared with src/splat_erase.hpp and the
-// gate (kEraseFrontTolScale), and with PlaneRenderer::eraseStamp.
-inline constexpr float kEraseStrengthDefault = 1.0f;          // Força default (opacity cut per pass)
-inline constexpr float kEraseDepthDefault    = 1.0f;          // Profundidade default (depth = x*R)
+// Two-phase modifier commit (src/splat_modifier.hpp): the eraser carves
+// `depth = Profundidade * R_splat` behind the visible front captured from
+// the pre-stroke splats, lowering opacity by strength * w once per stroke.
+// On commit the splats at/below kEraseCullEps are physically removed
+// (compaction) and the GPU mirror is rebuilt. Qt-free tunables shared with
+// the modifier core and the gates (kEraseFrontTolScale).
+inline constexpr float kEraseStrengthDefault = 1.0f;          // Força default (opacity cut per stroke)
+inline constexpr float kEraseDepthDefault    = 1.0f;          // Profundidade default (depth = x*R_splat)
 inline constexpr float kEraseCullEps         = 1.0f / 255.0f; // opacity <= this is compacted away
-inline constexpr int   kEraseMaxPerStamp     = 20000;         // safety ceiling of mutated splats/stamp
 inline constexpr float kEraseFrontTolScale   = 0.5f;          // front tolerance = x * kCellSize
 
 // --- Advancing seed ---------------------------------------------------------

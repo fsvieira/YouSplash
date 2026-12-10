@@ -1,6 +1,7 @@
 #pragma once
 
 #include "canvas.hpp"
+#include "mask.hpp"
 #include "project_io.hpp"
 #include "splat_layers.hpp"
 
@@ -73,16 +74,32 @@ struct DebugCounters
     float stampMs = 0.0f; // wall-clock ms spent in the SplatGlue commit call
 };
 
+// Which deferred commit a pending stroke dispatches to in startNextFrame.
+enum class PendingKind { None, Glue, Modifier };
+
+// What a stroke paints: Glue = add splats (Tool::Splat with glue on);
+// Flatten/Smooth/Erase = the two-phase modifier tools (paint a screen region
+// during the drag, apply once on release; see commitModifierStroke).
+enum class StrokeKind { Glue, Flatten, Smooth, Erase };
+
 // One in-progress or committed stroke: a raster snapshot (RGBA8, device pixels,
 // Y-down) of the painted mask plus the color/width/hardness used to paint it.
 // The SplatGlue tool rasterises the stroke to this 2D mask during the drag, then
-// turns the whole region into one deferred splat cloud on release.
+// turns the whole region into one deferred splat cloud on release. The modifier
+// tools rasterise the same way and likewise commit once on release, carrying
+// their press-frozen parameters (strength / erase depth / smooth fill / brush
+// radius in device px, also the EDT feather) in the fields below.
 struct Stroke
 {
     QImage raster;
     QColor color = Qt::red;
     float widthPx = 8.0f;
     float hardness = 0.7f;
+    StrokeKind kind = StrokeKind::Glue;
+    float strength = 0.0f;      // modifier: total effect of the stroke (0..1)
+    float eraseDepth = 0.0f;    // modifier (Erase): carving depth factor (0..1)
+    float smoothFill = 0.0f;    // modifier (Smooth): fill amount (0..1)
+    float brushRadiusPx = 0.0f; // modifier: frozen brush radius (device px) = feather
 };
 
 class PlaneRenderer : public QVulkanWindowRenderer
@@ -191,28 +208,22 @@ public:
     float splatGlueStrength() const { return m_splatGlueStrength; }
     float splatDilution() const { return m_splatDilution; }
 
-    // Flatten brush: move the splats of the ACTIVE layer under the brush toward
-    // the reference plane, sync the composite for the touched cells and flag them
-    // for upload. No splats are created or removed. Called per stamp during a
-    // Flatten stroke.
-    void flattenStamp(const float center[3], float R, float strength,
-                      const float planeN[3], float planeD);
-    // Smooth brush: rebuild a single surface under the brush. Each splat is pulled
-    // onto the local mean plane of its neighbours (position PCA) and relaxed
-    // tangentially, all through a per-stamp immutable snapshot so a single stamp
-    // never feeds back. `Rn` is the neighbourhood radius (world), `strength` in
-    // [0,1] scales the per-stamp step, and `fill` in [0,1] densifies sparse regions
-    // (0 = off). Never removes or merges splats: only `pos` changes, plus appended
-    // fill splats copying the source appearance. Operates on the ACTIVE layer.
-    void smoothStamp(const float center[3], float R, float Rn, float strength, float fill);
-    // Eraser brush: lower the opacity of the ACTIVE layer's splats inside a
-    // view-axis shell (`center`, lateral radius `R`, axis unit and into the scene,
-    // `depth` band along the axis, `strength` in [0,1]) and sync the composite
-    // (position + opacity) for the touched cells. No splats are created or moved.
-    // Called per stamp during an Erase stroke; the compaction happens in eraseFinish.
-    void eraseStamp(const float center[3], float R, const float axis[3], float depth,
-                    float strength);
-    // Eraser stroke end: physically compact the ACTIVE layer's splats at/below
+    // Two-phase modifier stroke start (Flatten/Smooth/Erase press): freeze the
+    // tool parameters (strength, erase depth, smooth fill, brush radius in
+    // device px) the deferred commit will use. The window then paints the
+    // region on the Canvas (translucent blue, max compositing); nothing is
+    // mutated until commitModifierStrokeRequest() on release.
+    void beginModifierStroke(StrokeKind kind, float strength, float eraseDepth,
+                             float smoothFill, float brushRadiusPx);
+    // Queue the painted modifier region for ONE commit on the next frame
+    // (same deferred dispatch as the Glue stroke). Snapshot + canvas clear
+    // happen in requestCommit(); the actual application is commitModifierStroke.
+    void commitModifierStrokeRequest();
+    // Abort an active modifier stroke without committing (mid-drag tool
+    // switch): drops the painted region so it can never be mis-committed as
+    // a Glue stroke by the release fallthrough. No-op when none is active.
+    void cancelModifierStroke();
+    // Eraser commit end: physically compact the ACTIVE layer's splats at/below
     // kEraseCullEps and rebuild the composite (via SplatLayers::removeCulledActive,
     // indexed by the EMISSION bucket key, not the current `pos`, to preserve the
     // bucket[i] <-> localIndex[key][i] pairing). Forces a full re-upload next frame.
@@ -240,12 +251,6 @@ public:
     bool ensureActiveVisible() { return m_layers.ensureActiveVisible(); }
     // Union AABB radius of the VISIBLE layers (0 when empty).
     float sceneRadiusVisible() const { return m_layers.sceneRadiusVisible(); }
-    // Frontmost visible-surface point under the cursor, in MODEL space. Uses the
-    // SDF sphere trace first, then a splat ray-march that keeps the closest splat
-    // whose projected disk covers the cursor pixel (brush-radius tolerance). The
-    // Flatten tool uses this to place the brush footprint on the front shell.
-    bool frontHitModel(const QPointF &cursorDevicePx, QVector3D &pModel) const;
-
     // Arm the stroke plane (model space) for the next commit. Used by SplatGlue to
     // pin the 2D preview (paintDepth) to the cursor depth so preview and emitted
     // splat size match.
@@ -306,6 +311,14 @@ private:
     // ray, capped so a stuck splat cannot sink behind the front.
     bool commitSplatGlueStroke(const Stroke &s, const QSize &sz, float camDist,
                                const QMatrix4x4 &modelInv, uint32_t seed);
+    // Modifier commit (Flatten/Smooth/Erase): the painted 2D region becomes ONE
+    // application over its screen-space candidates — EDT feather weight,
+    // per-pixel front from the pre-stroke splats, behind-front band selection
+    // (Erase carves, Flatten/Smooth move the front layer only), single
+    // strength-scaled step. Returns true when anything was affected (and marks
+    // the project dirty in that case).
+    bool commitModifierStroke(const Stroke &s, const QSize &sz, float camDist,
+                              const QMatrix4x4 &modelInv, uint32_t seed);
 
     // --- Splat (3DGS) renderer ------------------------------------------------
     // Create the persistent splat buffer, global sort scratch buffers, the compute
@@ -453,7 +466,19 @@ private:
     Nearest m_anchor;  // weld anchor captured at left-press (model space)
 
     bool m_pendingCommit = false;
-    bool m_pendingSplatGlue = false; // pending commit is a SplatGlue stroke (deferred)
+    PendingKind m_pendingKind = PendingKind::None; // deferred commit routing
+    // Active two-phase modifier stroke (press -> release): frozen parameters
+    // snapshotted into m_pending by requestCommit() on release.
+    bool m_modifierActive = false;
+    StrokeKind m_modifierKind = StrokeKind::Flatten;
+    float m_modStrength = 0.0f;
+    float m_modEraseDepth = 0.0f;
+    float m_modSmoothFill = 0.0f;
+    float m_modBrushRadiusPx = 1.0f;
+    // Cached modifier outline (device px contours of the painted region),
+    // recomputed only when the canvas changed since the last frame.
+    bool m_outlineValid = false;
+    std::vector<std::vector<mask::Pt2>> m_modifierOutline;
 
     // Stroke plane (model space), armed by setStrokePlane() before a SplatGlue
     // stroke so the 2D preview and the emitted splat size share the same depth.
@@ -703,10 +728,10 @@ private:
     int m_brushRadius = 8;
     int m_brushAlpha = 255;
     float m_brushHardness = 0.7f;
-    float m_flattenStrength = 0.5f; // Flatten: fraction of the distance to the plane per pass
+    float m_flattenStrength = 0.5f; // Flatten: fraction of the distance to the plane per stroke
     float m_smoothStrength = 0.5f;  // Smooth: fraction of the step toward the neighbour average
     float m_smoothFill = 0.0f;      // Smooth: Preenchimento (0 = off, densify sparse)
-    float m_eraseStrength = splatcfg::kEraseStrengthDefault; // Eraser: per-pass opacity cut
+    float m_eraseStrength = splatcfg::kEraseStrengthDefault; // Eraser: per-stroke opacity cut
     float m_eraseDepth = splatcfg::kEraseDepthDefault;       // Eraser: band = depth * R
     float m_brushThickness = 0.5f; // fraction 0..1 of brush size
     sdf::BrushTip m_brushTip = sdf::BrushTip::Circle;
@@ -737,21 +762,15 @@ private:
 
     bool m_drawing = false;
     bool m_panning = false;
-    // Flatten stroke state: reference plane frozen at stroke start.
-    bool m_flattenStroke = false;
-    QVector3D m_flattenPlaneN{0.0f, 0.0f, 1.0f};
-    float m_flattenPlaneD = 0.0f;
-    // Smooth stroke state: camera-facing plane frozen at stroke start (only used
-    // to march the stamp centers at constant depth; no geometric reference plane).
-    bool m_smoothStroke = false;
-    QVector3D m_smoothPlaneN{0.0f, 0.0f, 1.0f};
-    float m_smoothPlaneD = 0.0f;
-    // Eraser stroke state: camera-facing plane frozen at stroke start (the erase
-    // axis is its normal). The stamp centers march on this plane; the physical
-    // compaction happens once, on release (eraseFinish).
-    bool m_eraseStroke = false;
-    QVector3D m_erasePlaneN{0.0f, 0.0f, 1.0f};
-    float m_erasePlaneD = 0.0f;
+    // Two-phase modifier stroke state (Flatten/Smooth/Erase): while active the
+    // drag only paints the blue region on the Canvas; parameters are frozen at
+    // press and the single application happens on release (deferred commit).
+    bool m_modifierStroke = false;
+    Tool m_modTool = Tool::Flatten;
+    float m_modStrength = 0.0f;
+    float m_modEraseDepth = 0.0f;
+    float m_modSmoothFill = 0.0f;
+    int m_modBrushRadiusPx = 1; // frozen screen-constant radius (device px)
     // Navigation sphere + trackball state.
     bool m_sphereVisible = false;
     bool m_trackball = false;   // a grab is armed (right button held)

@@ -35,7 +35,7 @@ void Canvas::resize(int width, int height)
 }
 
 void Canvas::stamp(int cx, int cy, int radius, const QColor &color, float hardness,
-                   sdf::BrushTip tip)
+                   sdf::BrushTip tip, bool maxComposite)
 {
     if (radius < 1)
         radius = 1;
@@ -76,6 +76,19 @@ void Canvas::stamp(int cx, int cy, int radius, const QColor &color, float hardne
             if (ea <= 0)
                 continue;
             uchar *px = line + x * 4;
+            if (maxComposite) {
+                // Flat/max fill: the stamp wins only where its (premultiplied)
+                // alpha beats the destination, so repeated stamps over the
+                // same pixel keep the same uniform alpha/colour instead of
+                // accumulating toward opaque (source-over would saturate).
+                if (ea > px[3]) {
+                    px[0] = static_cast<uchar>((sr * ea) / 255);
+                    px[1] = static_cast<uchar>((sg * ea) / 255);
+                    px[2] = static_cast<uchar>((sb * ea) / 255);
+                    px[3] = static_cast<uchar>(ea);
+                }
+                continue;
+            }
             // Premultiplied source-over (all terms normalized by 255):
             //   outRGB = srcRGB*ea + dstRGB*(255-ea)
             //   outA   = ea + dstA*(255-ea)/255

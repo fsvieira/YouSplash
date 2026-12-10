@@ -1,16 +1,17 @@
-// Eraser gate (plan "Eraser Tool"). Standalone: no Qt, no Vulkan.
-// Validates the Qt-free eraser core:
-//   * src/splat_erase.hpp  — inShell (lateral disk + depth band + front
-//     tolerance) and lateralFalloff (cubic profile on the LATERAL distance);
-//   * SplatVolume::removeCulled — compaction keeps only the survivors, updates
-//     the count and RECOMPUTES the AABB (invalid when everything is removed);
-//   * the erase mutation applied through SplatVolume::modifyInRadius lowers the
-//     opacity of exactly the selected splats;
+// Eraser gate (plan "Modifier tools: two-phase stroke"). Standalone: no Qt,
+// no Vulkan. Validates the two-phase eraser core (src/splat_modifier.hpp)
+// plus the store compaction it drives:
+//   * inEraseBand selects by distance behind the per-pixel front (front
+//     layer in, deeper/back-face out, front tolerance honoured);
+//   * the one-shot erase mutation (opacity -= strength * w, applied through
+//     SplatVolume::modifyAll) cuts exactly the in-band splats' opacity once;
+//   * SplatVolume::removeCulled compacts only the culled splats, updates the
+//     count and RECOMPUTES the AABB (invalid when everything is removed);
 //   * determinism (identical inputs -> identical outputs).
 //
 // Pass criteria (exit 0).
 
-#include "splat_erase.hpp"
+#include "splat_modifier.hpp"
 #include "splat_volume.hpp"
 
 #include <algorithm>
@@ -64,131 +65,113 @@ static Splat findAt(const SplatVolume &vol, float x, float y, float z) {
     return Splat{};
 }
 
-// One erase mutation over the whole store (Rbound covers every test splat),
-// mirroring PlaneRenderer::eraseStamp: front-of-camera filter is skipped here
-// (the store holds model space only), inShell + falloff gate the opacity cut.
-static int eraseOnce(SplatVolume &vol, const splaterase::Brush &b, float Rbound, float strength) {
-    int accepted = 0;
-    vol.modifyInRadius(b.center, Rbound, [&](Splat &sp) -> bool {
-        if (accepted >= splatcfg::kEraseMaxPerStamp)
+// One projected view of a test splat: pixel + view depth (dot(pos, nView)
+// with nView = +Z here, so depth == pos.z for the store splats below) +
+// its painted-region weight.
+struct View {
+    float x, y, z;      // store position (model space)
+    float sx, sy;       // projected pixel
+    float w;            // EDT weight at the pixel (0 at the boundary)
+};
+
+// One-shot erase over the whole store, mirroring the two-phase commit:
+// candidates are the splats projecting inside the region (their View entry
+// exists); the front raster is built from ALL candidates (pre-stroke), and
+// a splat loses `strength * w` opacity iff its behind-front distance is in
+// the erase band. Applied through modifyAll (original bucket keys dirty).
+static int eraseOnce(SplatVolume &vol, const std::vector<View> &views, float maxBehind,
+                     float strength) {
+    std::vector<splatglue::ProjSplat> proj;
+    for (const View &v : views)
+        proj.push_back(splatglue::ProjSplat{v.sx, v.sy, v.z, 1.0f});
+    splatmodifier::FrontRaster front;
+    front.build(proj, splatglue::BBox{0, 0, 127, 127}, 4.0f);
+    const float frontTol = splatmodifier::frontTolWorld();
+
+    auto viewOf = [&](const Splat &sp) -> const View * {
+        for (const View &v : views) {
+            if (std::fabs(sp.pos[0] - v.x) < 1e-6f && std::fabs(sp.pos[1] - v.y) < 1e-6f &&
+                std::fabs(sp.pos[2] - v.z) < 1e-6f)
+                return &v;
+        }
+        return nullptr;
+    };
+
+    return vol.modifyAll([&](int64_t, size_t, Splat &sp) -> bool {
+        const View *v = viewOf(sp);
+        if (!v || v->w <= 0.0f)
             return false;
-        if (!splaterase::inShell(b, sp.pos))
+        float behind = 0.0f;
+        if (!front.behind(v->sx, v->sy, v->z, behind))
             return false;
-        const float falloff = splaterase::lateralFalloff(b, sp.pos);
-        if (falloff <= 0.0f)
+        if (!splatmodifier::inEraseBand(behind, frontTol, maxBehind))
             return false;
-        const float op = std::max(0.0f, sp.opacity - strength * falloff);
+        const float op = std::max(0.0f, sp.opacity - strength * v->w);
         if (op == sp.opacity)
             return false;
         sp.opacity = op;
-        ++accepted;
         return true;
     });
-    return accepted;
 }
 
 int main() {
-    // --- (a) inShell: lateral disk + depth band + front tolerance --------------
-    std::printf("--- inShell ---\n");
-    splaterase::Brush b;
-    b.center[0] = 0.0f; b.center[1] = 0.0f; b.center[2] = 0.0f;
-    b.axis[0] = 0.0f; b.axis[1] = 0.0f; b.axis[2] = 1.0f;
-    b.radius = 0.2f; b.depth = 0.3f; b.frontTol = 0.05f;
+    // --- (a) inEraseBand: behind-front band + front tolerance ------------------
+    std::printf("--- inEraseBand ---\n");
     {
-        const float in1[3] = { 0.0f, 0.0f, 0.1f };
-        const float in2[3] = { 0.19f, 0.0f, 0.1f };
-        const float in3[3] = { 0.0f, 0.0f, -0.04f };
-        const float edge[3] = { 0.2f, 0.0f, 0.1f };
-        const float outLat[3] = { 0.21f, 0.0f, 0.1f };
-        const float outDeep[3] = { 0.0f, 0.0f, 0.31f };
-        const float outFront[3] = { 0.0f, 0.0f, -0.1f };
-        CHECK(splaterase::inShell(b, in1), "inShell: center of the disk is inside");
-        CHECK(splaterase::inShell(b, in2), "inShell: within the lateral radius is inside");
-        CHECK(splaterase::inShell(b, in3), "inShell: within the front tolerance is inside");
-        CHECK(splaterase::inShell(b, edge), "inShell: the lateral edge (== R) is inside");
-        CHECK(!splaterase::inShell(b, outLat), "inShell: beyond the lateral radius is out");
-        CHECK(!splaterase::inShell(b, outDeep), "inShell: deeper than depth is out");
-        CHECK(!splaterase::inShell(b, outFront), "inShell: in front beyond frontTol is out");
+        const float frontTol = splatmodifier::frontTolWorld();
+        const float maxBehind = 0.3f;
+        CHECK(splatmodifier::inEraseBand(0.0f, frontTol, maxBehind), "band: front inside");
+        CHECK(splatmodifier::inEraseBand(0.1f, frontTol, maxBehind),
+              "band: just behind the front inside");
+        CHECK(splatmodifier::inEraseBand(maxBehind, frontTol, maxBehind),
+              "band: maxBehind edge inside");
+        CHECK(!splatmodifier::inEraseBand(maxBehind + 0.01f, frontTol, maxBehind),
+              "band: deeper than maxBehind outside");
+        CHECK(splatmodifier::inEraseBand(-frontTol, frontTol, maxBehind),
+              "band: -frontTol edge inside");
+        CHECK(!splatmodifier::inEraseBand(-frontTol - 0.01f, frontTol, maxBehind),
+              "band: in front beyond frontTol outside");
     }
 
-    // --- (b) lateralFalloff: 1 at the center, 0 at the edge --------------------
-    std::printf("--- lateralFalloff ---\n");
+    // --- (b) one-shot erase: only the in-band splats lose opacity --------------
+    std::printf("--- erase pass: opacity of in-band only ---\n");
     {
-        const float ctr[3] = { 0.0f, 0.0f, 0.1f };
-        const float mid[3] = { 0.1f, 0.0f, 0.1f }; // t = 0.5
-        const float edge[3] = { 0.2f, 0.0f, 0.1f };
-        CHECK(std::fabs(splaterase::lateralFalloff(b, ctr) - 1.0f) < 1e-5f,
-              "falloff: 1 at the brush center");
-        CHECK(std::fabs(splaterase::lateralFalloff(b, mid) - 0.5f) < 1e-5f,
-              "falloff: 0.5 at half the radius");
-        CHECK(std::fabs(splaterase::lateralFalloff(b, edge) - 0.0f) < 1e-5f,
-              "falloff: 0 at the lateral edge");
-        // The profile keys on the LATERAL distance only: same lateral, different
-        // depth -> same value (does not fade at the depth boundary).
-        const float deep[3] = { 0.1f, 0.0f, 0.25f };
-        CHECK(std::fabs(splaterase::lateralFalloff(b, mid) - splaterase::lateralFalloff(b, deep)) <
-                  1e-6f,
-              "falloff: depth-independent (lateral distance only)");
-    }
-
-    // --- (c) modifyInRadius: only the selected splats lose opacity --------------
-    std::printf("--- erase pass: opacity of selected only ---\n");
-    {
+        // View depths (nView = +Z): front stack at pixel (10,10):
+        //   A z=10.0 (front), B z=9.8 (behind 0.2, in band), C z=0.0 (back
+        //   face, same pixel, far behind: out). D is at pixel (100,100) with
+        //   weight 0 (outside the painted region): untouched.
         SplatVolume vol;
         std::vector<SplatSeed> seeds{
-            mk(0.0f, 0.0f, 0.1f, 0.005f, 1.0f),   // inside, falloff 1
-            mk(0.1f, 0.0f, 0.1f, 0.005f, 1.0f),   // inside, falloff 0.5
-            mk(0.21f, 0.0f, 0.1f, 0.005f, 1.0f),  // out: beyond lateral radius
-            mk(0.0f, 0.0f, 0.4f, 0.005f, 1.0f),   // out: deeper than depth
-            mk(0.0f, 0.0f, -0.1f, 0.005f, 1.0f),  // out: in front beyond frontTol
+            mk(0.0f, 0.0f, 10.0f, 0.005f, 1.0f),   // A front
+            mk(0.1f, 0.0f, 9.8f, 0.005f, 1.0f),    // B inner layer
+            mk(0.2f, 0.0f, 0.0f, 0.005f, 1.0f),    // C back face
+            mk(0.3f, 0.0f, 10.0f, 0.005f, 1.0f),   // D outside region (w=0)
         };
-        CHECK(vol.emitSeeds(seeds.data(), int(seeds.size())) == 5, "erase: 5 emitted");
+        CHECK(vol.emitSeeds(seeds.data(), int(seeds.size())) == 4, "erase: 4 emitted");
+        vol.clearDirty();
 
+        const std::vector<View> views{
+            {0.0f, 0.0f, 10.0f, 10.0f, 10.0f, 1.0f},   // A: w=1
+            {0.1f, 0.0f, 9.8f, 10.0f, 10.0f, 0.5f},    // B: w=0.5 (feather)
+            {0.2f, 0.0f, 0.0f, 10.0f, 10.0f, 1.0f},    // C: w=1 but deep behind
+            {0.3f, 0.0f, 10.0f, 100.0f, 100.0f, 0.0f}, // D: outside region
+        };
         const float strength = 0.5f;
-        const int n = eraseOnce(vol, b, 1.0f, strength);
-        CHECK(n == 2, "erase: only the 2 selected splats were mutated");
+        const int n = eraseOnce(vol, views, /*maxBehind=*/0.3f, strength);
+        CHECK(n == 2, "erase: only the 2 in-band splats were mutated");
 
-        CHECK(std::fabs(findAt(vol, 0.0f, 0.0f, 0.1f).opacity - (1.0f - strength)) < 1e-5f,
-              "erase: center splat opacity = 1 - strength");
-        CHECK(std::fabs(findAt(vol, 0.1f, 0.0f, 0.1f).opacity - (1.0f - strength * 0.5f)) < 1e-5f,
-              "erase: half-radius splat opacity = 1 - strength*0.5");
-        CHECK(std::fabs(findAt(vol, 0.21f, 0.0f, 0.1f).opacity - 1.0f) < 1e-5f,
-              "erase: out-of-lateral splat untouched");
-        CHECK(std::fabs(findAt(vol, 0.0f, 0.0f, 0.4f).opacity - 1.0f) < 1e-5f,
-              "erase: too-deep splat untouched");
-        CHECK(std::fabs(findAt(vol, 0.0f, 0.0f, -0.1f).opacity - 1.0f) < 1e-5f,
-              "erase: front-out splat untouched");
+        CHECK(std::fabs(findAt(vol, 0.0f, 0.0f, 10.0f).opacity - (1.0f - strength)) < 1e-5f,
+              "erase: front splat opacity = 1 - strength * w");
+        CHECK(std::fabs(findAt(vol, 0.1f, 0.0f, 9.8f).opacity - (1.0f - strength * 0.5f)) < 1e-5f,
+              "erase: feather-weight splat opacity = 1 - strength * 0.5");
+        CHECK(std::fabs(findAt(vol, 0.2f, 0.0f, 0.0f).opacity - 1.0f) < 1e-5f,
+              "erase: back-face splat untouched (behind >> band)");
+        CHECK(std::fabs(findAt(vol, 0.3f, 0.0f, 10.0f).opacity - 1.0f) < 1e-5f,
+              "erase: out-of-region splat untouched (w = 0)");
         CHECK(!vol.dirtyCells().empty(), "erase: touched cells marked dirty");
     }
 
-    // --- (c2) the per-stamp ceiling stops mutating past the cap -----------------
-    std::printf("--- per-stamp cap ---\n");
-    {
-        SplatVolume vol;
-        std::vector<SplatSeed> seeds;
-        for (int i = 0; i < 8; ++i)
-            seeds.push_back(mk(0.0f, 0.0f, 0.1f, 0.005f, 1.0f));
-        vol.emitSeeds(seeds.data(), int(seeds.size()));
-        int accepted = 0;
-        vol.modifyInRadius(b.center, 1.0f, [&](Splat &sp) -> bool {
-            if (accepted >= 3) // simulate kEraseMaxPerStamp = 3
-                return false;
-            if (!splaterase::inShell(b, sp.pos))
-                return false;
-            sp.opacity = 0.0f;
-            ++accepted;
-            return true;
-        });
-        CHECK(accepted == 3, "cap: exactly the ceiling was mutated");
-        int zeroCount = 0, oneCount = 0;
-        for (const auto &kv : vol.buckets())
-            for (const Splat &sp : kv.second)
-                (sp.opacity == 0.0f ? zeroCount : oneCount) += 1;
-        CHECK(zeroCount == 3, "cap: 3 splats mutated");
-        CHECK(oneCount == 5, "cap: the rest were dropped silently");
-    }
-
-    // --- (d) removeCulled: removes only the culled, updates count and AABB ------
+    // --- (c) removeCulled: removes only the culled, updates count and AABB ------
     std::printf("--- removeCulled ---\n");
     {
         SplatVolume vol;
@@ -214,30 +197,37 @@ int main() {
         CHECK(!vol.boundsValid(), "removeCulled: empty store => invalid bounds");
     }
 
-    // --- (e) determinism: identical inputs -> identical survivors ---------------
+    // --- (d) determinism: identical inputs -> identical survivors ---------------
     std::printf("--- determinism ---\n");
     {
         auto build = []() {
             SplatVolume v;
             std::vector<SplatSeed> s{
-                mk(0.0f, 0.0f, 0.1f, 0.005f, 1.0f),
-                mk(0.05f, 0.0f, 0.15f, 0.005f, 1.0f),
-                mk(0.1f, 0.0f, 0.2f, 0.005f, 1.0f),
-                mk(0.3f, 0.0f, 0.1f, 0.005f, 1.0f),
-                mk(0.0f, 0.0f, 0.5f, 0.005f, 1.0f),
+                mk(0.0f, 0.0f, 10.0f, 0.005f, 1.0f),
+                mk(0.05f, 0.0f, 9.9f, 0.005f, 1.0f),
+                mk(0.1f, 0.0f, 9.0f, 0.005f, 1.0f),
+                mk(0.3f, 0.0f, 10.0f, 0.005f, 1.0f),
+                mk(0.0f, 0.0f, 0.0f, 0.005f, 1.0f),
             };
             v.emitSeeds(s.data(), int(s.size()));
             return v;
         };
+        const std::vector<View> views{
+            {0.0f, 0.0f, 10.0f, 10.0f, 10.0f, 1.0f},
+            {0.05f, 0.0f, 9.9f, 11.0f, 10.0f, 1.0f},
+            {0.1f, 0.0f, 9.0f, 12.0f, 10.0f, 1.0f},
+            {0.3f, 0.0f, 10.0f, 100.0f, 100.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f, 10.0f, 10.0f, 1.0f},
+        };
         SplatVolume a = build();
-        SplatVolume bcopy = build();
-        eraseOnce(a, b, 1.0f, 1.0f); // strength 1: everything selected hits ~0
-        eraseOnce(bcopy, b, 1.0f, 1.0f);
+        SplatVolume b = build();
+        eraseOnce(a, views, /*maxBehind=*/0.3f, 1.0f);
+        eraseOnce(b, views, /*maxBehind=*/0.3f, 1.0f);
         const int ra = a.removeCulled(splatcfg::kEraseCullEps);
-        const int rb = bcopy.removeCulled(splatcfg::kEraseCullEps);
+        const int rb = b.removeCulled(splatcfg::kEraseCullEps);
         CHECK(ra == rb, "determinism: same removed count");
         const std::vector<Rec> sa = survivors(a);
-        const std::vector<Rec> sb = survivors(bcopy);
+        const std::vector<Rec> sb = survivors(b);
         bool same = sa.size() == sb.size();
         for (size_t i = 0; same && i < sa.size(); ++i)
             same = sa[i].x == sb[i].x && sa[i].y == sb[i].y && sa[i].z == sb[i].z &&

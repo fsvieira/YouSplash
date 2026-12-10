@@ -165,13 +165,20 @@ target_include_directories(splat_flatten_gate PRIVATE src)
 add_executable(splat_smooth_gate tests/splat_smooth_gate.cpp)
 target_include_directories(splat_smooth_gate PRIVATE src)
 
-# Eraser gate: the Qt-free eraser core (src/splat_erase.hpp) — inShell selects
-# only the lateral disk within the depth band (and the front tolerance);
-# lateralFalloff is 1 at the center and 0 at the edge; the erase mutation cuts
-# only the selected opacities; SplatVolume::removeCulled compacts the culled
-# splats and recomputes count/AABB; deterministic.
+# Eraser gate: the two-phase eraser core (src/splat_modifier.hpp) — the
+# behind-front erase band selects only the in-band splats; the one-shot erase
+# mutation cuts only their opacities; SplatVolume::removeCulled compacts the
+# culled splats and recomputes count/AABB; deterministic.
 add_executable(splat_erase_gate tests/splat_erase_gate.cpp src/splat_volume.cpp)
 target_include_directories(splat_erase_gate PRIVATE src)
+
+# Modifier gate: the Qt-free two-phase modifier core (src/splat_modifier.hpp)
+# — EDT weight (0 at the edge, 1 inside the feather), the per-pixel front
+# raster at a depth step, the carve scenario (front layer carved, deeper and
+# back-face splats survive, re-capture carves deeper), front-layer exclusion
+# for Flatten/Smooth, and determinism.
+add_executable(splat_modifier_gate tests/splat_modifier_gate.cpp)
+target_include_directories(splat_modifier_gate PRIVATE src)
 
 # Splat covariance gate: Sigma = R*diag(scale^2)*R^T from quat+scale reconstructs
 # via the symmetric eigen solve; combineSplats conserves the weighted centroid /

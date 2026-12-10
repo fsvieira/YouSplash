@@ -28,8 +28,13 @@ public:
     // hardness in [0,1] (1 = hard disk with a 1px feather, 0 = very soft). Color
     // alpha is the brush opacity. `tip` selects the preview shape: Cube draws a
     // square (side = diameter); Circle/Sphere draw a round disk.
+    // `maxComposite` (default off = classic Glue behaviour) selects flat/max
+    // compositing instead of premultiplied source-over: the output alpha is
+    // max(dst, stampAlpha * coverage) and the colour is replaced when the
+    // stamp wins, so overlapping stamps keep a uniform translucent fill
+    // instead of saturating to opaque. The two-phase modifier strokes use it.
     void stamp(int x, int y, int radius, const QColor &color, float hardness,
-               sdf::BrushTip tip = sdf::BrushTip::Circle);
+               sdf::BrushTip tip = sdf::BrushTip::Circle, bool maxComposite = false);
     void clear();
 
     bool isDirty() const { return m_dirty; }

@@ -3,7 +3,7 @@
 #include "mask.hpp"
 #include "math.hpp"
 #include "splat_glue.hpp"
-#include "splat_erase.hpp"
+#include "splat_modifier.hpp"
 #include "splat_oracle.hpp"
 #include "splat_smooth.hpp"
 #include "spray.hpp"
@@ -835,112 +835,38 @@ void PlaneRenderer::uploadSplatDirty(VkCommandBuffer cb)
     m_splatStagingIdx = (m_splatStagingIdx + 1u) % uint32_t(m_splatStaging.size());
 }
 
-bool PlaneRenderer::frontHitModel(const QPointF &cursorDevicePx, QVector3D &pModel) const
+void PlaneRenderer::beginModifierStroke(StrokeKind kind, float strength, float eraseDepth,
+                                        float smoothFill, float brushRadiusPx)
 {
-    // Frontmost visible-surface point under the cursor, in MODEL space. Mirrors the
-    // front query in updateGlueHover (which stays untouched to preserve glue
-    // behaviour): SDF sphere trace first, then a splat ray-march keeping the closest
-    // splat whose projected disk covers the cursor pixel.
-    const QSize sz = m_window->swapChainImageSize();
-    if (sz.isEmpty())
-        return false;
-    const float camDist = m_window->camDist();
-    const QMatrix4x4 model = m_window->modelMatrix();
-    const QMatrix4x4 modelInv = model.inverted();
-
-    QVector3D ro, rd;
-    cursorRay(sz, modelInv, camDist, cursorDevicePx, ro, rd); // ro/rd already MODEL space
-
-    float bestT = 1e30f;
-    bool found = false;
-    {
-        float t = 0.0f;
-        if (sphereTraceModel(ro, rd, t) && t <= camDist + 0.5f) {
-            bestT = t;
-            found = true;
-        }
-    }
-
-    const float tanHalfFov = std::tan(kFovDeg * 0.5f * kDeg2Rad);
-    const float tmax = camDist + 2.0f * sceneRadius() + 1.0f;
-    const float step = std::max(2.0f * splatcfg::kCellSize, 0.01f);
-    const float rGather = std::max(1.5f * splatcfg::kCellSize, 0.02f);
-    const QPointF cur = cursorDevicePx;
-    // Hit tolerance: splats are tiny (a few px), so use the brush screen radius,
-    // otherwise the cursor falls between splats and never hits the cloud.
-    const float brushTolPx = std::max(4.0f, 0.5f * m_brushWidthPx);
-    for (float t = 0.0f; t <= tmax; t += step) {
-        const QVector3D pm = ro + rd * t;
-        const float pf[3] = { float(pm.x()), float(pm.y()), float(pm.z()) };
-        const std::vector<Splat> cand = m_layers.activeVolume().gatherInRadius(pf, rGather);
-        for (const Splat &sp : cand) {
-            const QVector3D spm(sp.pos[0], sp.pos[1], sp.pos[2]); // model space
-            const QVector3D w = model.map(spm);                   // world (for screen)
-            QPointF scr;
-            if (!worldToScreen(w, sz, camDist, scr))
-                continue;
-            const float depthW = camDist - w.z();
-            if (depthW <= 1e-3f)
-                continue;
-            const float rWorld = std::max(sp.scale[0], std::max(sp.scale[1], sp.scale[2]));
-            const float rPx = rWorld * (0.5f * float(sz.height())) / (depthW * tanHalfFov);
-            const float tolPx = std::max(rPx, brushTolPx);
-            const float dx = scr.x() - cur.x(), dy = scr.y() - cur.y();
-            if (dx * dx + dy * dy > tolPx * tolPx)
-                continue;
-            // Depth along the ray in MODEL space (ro/rd are model; spm is model).
-            const float tw = QVector3D::dotProduct(spm - ro, rd);
-            if (tw < bestT) {
-                bestT = tw;
-                found = true;
-            }
-        }
-    }
-    if (!found)
-        return false;
-    pModel = ro + rd * bestT;
-    return true;
+    m_modifierActive = true;
+    m_modifierKind = kind;
+    m_modStrength = strength;
+    m_modEraseDepth = eraseDepth;
+    m_modSmoothFill = smoothFill;
+    m_modBrushRadiusPx = brushRadiusPx;
+    m_outlineValid = false;
+    m_modifierOutline.clear();
 }
 
-void PlaneRenderer::flattenStamp(const float center[3], float R, float strength,
-                                 const float planeN[3], float planeD)
+void PlaneRenderer::cancelModifierStroke()
 {
-    const QSize sz = m_window->swapChainImageSize();
-    const float camDist = m_window->camDist();
-    const QMatrix4x4 model = m_window->modelMatrix();
+    if (!m_modifierActive)
+        return;
+    m_modifierActive = false;
+    m_outlineValid = false;
+    m_modifierOutline.clear();
+    m_canvas.clear();
+}
 
-    m_layers.modifyActiveInRadius(center, R,
-                                 [this, sz, camDist, model, center, R, strength, planeN,
-                                  planeD](Splat &sp) -> bool {
-                                     // Skip splats behind the camera (no depth buffer =>
-                                     // no true occlusion; keep the depth filter only).
-                                     // SplatVolume stores MODEL space, so map to world
-                                     // before projecting (worldToScreen expects world).
-                                     const QVector3D world =
-                                         model.map(QVector3D(sp.pos[0], sp.pos[1], sp.pos[2]));
-                                     QPointF unused;
-                                     if (!worldToScreen(world, sz, camDist, unused))
-                                         return false;
-                                     const float dx = sp.pos[0] - center[0];
-                                     const float dy = sp.pos[1] - center[1];
-                                     const float dz = sp.pos[2] - center[2];
-                                     const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                                     const float t = std::max(0.0f, std::min(1.0f, dist / R));
-                                     // Radial falloff: 1 at the brush center, 0 at the edge.
-                                     const float falloff =
-                                         (1.0f - t) * (1.0f - t) * (1.0f + 2.0f * t);
-                                     if (falloff <= 0.0f)
-                                         return false;
-                                     const float d = sp.pos[0] * planeN[0] + sp.pos[1] * planeN[1] +
-                                                     sp.pos[2] * planeN[2] - planeD;
-                                     const float step = d * strength * falloff;
-                                     sp.pos[0] -= step * planeN[0];
-                                     sp.pos[1] -= step * planeN[1];
-                                     sp.pos[2] -= step * planeN[2];
-                                     return true;
-                                 });
-
-    syncMirrorDirtyCells();
+void PlaneRenderer::commitModifierStrokeRequest()
+{
+    requestCommit();
+    // No painted content -> nothing pending; always drop the active-stroke
+    // state so a queued commit can never fire into a later scene.
+    m_modifierActive = false;
+    m_outlineValid = false;
+    m_modifierOutline.clear();
+    m_pendingKind = m_pendingCommit ? PendingKind::Modifier : PendingKind::None;
 }
 
 void PlaneRenderer::syncMirrorDirtyCells()
@@ -952,203 +878,6 @@ void PlaneRenderer::syncMirrorDirtyCells()
     m_layers.syncActiveDirtyToComposite();
 }
 
-void PlaneRenderer::smoothStamp(const float center[3], float R, float Rn, float strength,
-                                float fill)
-{
-    const QSize sz = m_window->swapChainImageSize();
-    const float camDist = m_window->camDist();
-    const QMatrix4x4 model = m_window->modelMatrix();
-
-    // Immutable pre-stamp snapshot of the neighbourhood positions. A splat inside
-    // R has all its Rn-neighbours within R + Rn of the center, so this captures the
-    // full support. Positions are extracted into a plain array for the grid, and
-    // the SAME snapshot feeds both the move pass and the fill pass, so nothing
-    // emitted this stamp feeds back into it.
-    const std::vector<Splat> snapshot = m_layers.activeVolume().gatherInRadius(center, R + Rn);
-    std::vector<float> pos(3 * snapshot.size());
-    for (size_t i = 0; i < snapshot.size(); ++i) {
-        pos[3 * i + 0] = snapshot[i].pos[0];
-        pos[3 * i + 1] = snapshot[i].pos[1];
-        pos[3 * i + 2] = snapshot[i].pos[2];
-    }
-    splatsmooth::NeighborGrid grid;
-    grid.build(pos.data(), int(snapshot.size()), Rn);
-
-    // Passo 1 - mover: pull each splat inside R onto the local mean plane of its
-    // neighbours (removing the normal-direction deviation collapses layers/noise
-    // into one sheet), plus a small tangential relaxation (kT) that evens out the
-    // spacing without the destructive lateral contraction of a plain 3D mean.
-    const float kT = splatcfg::kSmoothTangential;
-    const float stepMax = splatcfg::kSmoothStepMaxScale * R;
-    m_layers.modifyActiveInRadius(
-        center, R,
-        [this, sz, camDist, model, center, R, strength, kT, stepMax, &grid](Splat &sp) -> bool {
-            // Skip splats behind the camera (no depth buffer => no true occlusion;
-            // same depth filter as Flatten). SplatVolume stores MODEL space, so map
-            // to world before projecting (worldToScreen expects world).
-            const QVector3D world = model.map(QVector3D(sp.pos[0], sp.pos[1], sp.pos[2]));
-            QPointF unused;
-            if (!worldToScreen(world, sz, camDist, unused))
-                return false;
-            const float dx = sp.pos[0] - center[0];
-            const float dy = sp.pos[1] - center[1];
-            const float dz = sp.pos[2] - center[2];
-            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-            const float t = std::max(0.0f, std::min(1.0f, dist / R));
-            // Radial falloff: 1 at the brush center, 0 at the edge (same as Flatten).
-            const float falloff = (1.0f - t) * (1.0f - t) * (1.0f + 2.0f * t);
-            if (falloff <= 0.0f)
-                return false;
-
-            float c[3], n[3];
-            int nn = 0;
-            const bool planar = grid.plane(sp.pos, c, n, nn);
-            if (!planar) {
-                // Too few / isotropic neighbours: keep the centroid (plane() still
-                // writes it) but use the splat's own unit normal for the projection.
-                n[0] = sp.normal[0];
-                n[1] = sp.normal[1];
-                n[2] = sp.normal[2];
-            }
-            const float d0 = c[0] - sp.pos[0];
-            const float d1 = c[1] - sp.pos[1];
-            const float d2 = c[2] - sp.pos[2];
-            const float dn = d0 * n[0] + d1 * n[1] + d2 * n[2];
-            // Normal projection (unify) + attenuated tangential relaxation (kT).
-            float mx = n[0] * dn + (d0 - n[0] * dn) * kT;
-            float my = n[1] * dn + (d1 - n[1] * dn) * kT;
-            float mz = n[2] * dn + (d2 - n[2] * dn) * kT;
-            mx *= strength * falloff;
-            my *= strength * falloff;
-            mz *= strength * falloff;
-            const float mlen2 = mx * mx + my * my + mz * mz;
-            if (mlen2 <= 1e-14f) // moved insignificantly
-                return false;
-            const float mlen = std::sqrt(mlen2);
-            if (mlen > stepMax) { // clamp the per-stamp step
-                const float s = stepMax / mlen;
-                mx *= s;
-                my *= s;
-                mz *= s;
-            }
-            sp.pos[0] += mx;
-            sp.pos[1] += my;
-            sp.pos[2] += mz;
-            return true;
-        });
-
-    // Passo 2 - preencher: emit new splats where the local density is below target.
-    // 0 keeps the pass off. Candidates come from the immutable snapshot (no
-    // intra-stamp feedback) and copy the source appearance; only `pos` differs.
-    if (fill > 0.0f && !snapshot.empty()) {
-        const int target = int(std::lround(fill * float(splatcfg::kSmoothTargetNeighborsMax)));
-        if (target > 0) {
-            std::vector<splatsmooth::Candidate> cands;
-            splatsmooth::densify(pos.data(), int(snapshot.size()), grid, target,
-                                 splatcfg::kSmoothEmitPerSplat,
-                                 splatcfg::kSmoothEmitRadiusScale, nextSplatSeed(), cands);
-            const size_t budget = std::min<size_t>(
-                size_t(splatcfg::kMaxSplatsPerStamp), m_layers.remainingCapacity());
-            size_t room = budget;
-            for (const splatsmooth::Candidate &cand : cands) {
-                if (room == 0)
-                    break;
-                const Splat &src = snapshot[size_t(cand.src)];
-                // Only fill sources inside the brush disk (the snapshot reaches
-                // R + Rn) and in front of the camera.
-                const float dx = src.pos[0] - center[0];
-                const float dy = src.pos[1] - center[1];
-                const float dz = src.pos[2] - center[2];
-                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                const float tt = std::max(0.0f, std::min(1.0f, dist / R));
-                const float falloff = (1.0f - tt) * (1.0f - tt) * (1.0f + 2.0f * tt);
-                if (falloff <= 0.0f)
-                    continue;
-                const QVector3D world = model.map(QVector3D(src.pos[0], src.pos[1], src.pos[2]));
-                QPointF unused;
-                if (!worldToScreen(world, sz, camDist, unused))
-                    continue;
-                SplatSeed sd;
-                sd.pos[0] = cand.pos[0];
-                sd.pos[1] = cand.pos[1];
-                sd.pos[2] = cand.pos[2];
-                sd.radius = src.scale[0];
-                sd.flat = src.scale[0] > 1e-6f ? src.scale[2] / src.scale[0] : splatcfg::kFlat;
-                for (int k = 0; k < 4; ++k) sd.quat[k] = src.quat[k];
-                for (int k = 0; k < 3; ++k) sd.rgb[k] = src.rgb[k];
-                sd.opacity = src.opacity;
-                sd.falloff = src.falloff;
-                for (int k = 0; k < 3; ++k) sd.normal[k] = src.normal[k];
-                sd.ao = src.ao;
-                sd.relief = src.relief;
-                // Emit into the active layer (composite tail append happens inside
-                // SplatLayers, keeping the cell -> composite pairing aligned).
-                if (m_layers.emitSeedsActive(&sd, 1) == 0)
-                    break; // hard cap reached
-                --room;
-            }
-        }
-    }
-
-    syncMirrorDirtyCells();
-}
-
-void PlaneRenderer::eraseStamp(const float center[3], float R, const float axis[3], float depth,
-                               float strength)
-{
-    const QSize sz = m_window->swapChainImageSize();
-    const float camDist = m_window->camDist();
-    const QMatrix4x4 model = m_window->modelMatrix();
-
-    const float frontTol = splatcfg::kEraseFrontTolScale * splatcfg::kCellSize;
-    const float dmax = std::max(depth, frontTol);
-    // Bounding sphere of the shell: lateral disk (R) + the axial extent
-    // (front tol in front, `depth` behind), padded a little.
-    const float Rbound = std::sqrt(R * R + dmax * dmax) + frontTol;
-
-    splaterase::Brush brush;
-    brush.center[0] = center[0];
-    brush.center[1] = center[1];
-    brush.center[2] = center[2];
-    brush.axis[0] = axis[0];
-    brush.axis[1] = axis[1];
-    brush.axis[2] = axis[2];
-    brush.radius = R;
-    brush.depth = depth;
-    brush.frontTol = frontTol;
-
-    // Count ACCEPTED (mutated) splats across the whole cube sweep; past the cap we
-    // stop mutating but let the sweep finish (drop silently, same as the cap
-    // style used elsewhere in the prototype).
-    int accepted = 0;
-    m_layers.modifyActiveInRadius(
-        center, Rbound,
-        [this, sz, camDist, model, &brush, strength, &accepted](Splat &sp) -> bool {
-            if (accepted >= splatcfg::kEraseMaxPerStamp)
-                return false;
-            // Skip splats behind the camera (no depth buffer => no true
-            // occlusion; same depth filter as Flatten/Smooth). SplatVolume stores
-            // MODEL space, so map to world before projecting.
-            const QVector3D world = model.map(QVector3D(sp.pos[0], sp.pos[1], sp.pos[2]));
-            QPointF unused;
-            if (!worldToScreen(world, sz, camDist, unused))
-                return false;
-            if (!splaterase::inShell(brush, sp.pos))
-                return false;
-            const float falloff = splaterase::lateralFalloff(brush, sp.pos);
-            if (falloff <= 0.0f)
-                return false;
-            const float op = std::max(0.0f, sp.opacity - strength * falloff);
-            if (op == sp.opacity)
-                return false;
-            sp.opacity = op;
-            ++accepted;
-            return true;
-        });
-
-    syncMirrorDirtyCells();
-}
-
 void PlaneRenderer::eraseFinish()
 {
     // Physically compact the ACTIVE layer (drop splats <= kEraseCullEps) and
@@ -1156,6 +885,380 @@ void PlaneRenderer::eraseFinish()
     // re-indexes by the EMISSION bucket key and forces a full re-upload). Other
     // layers are untouched.
     m_layers.removeCulledActive(splatcfg::kEraseCullEps);
+}
+
+bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float camDist,
+                                         const QMatrix4x4 &modelInv, uint32_t seed)
+{
+    // Two-phase modifier commit (Flatten/Smooth/Erase): ONE application over
+    // the whole painted screen region. Selection is screen-region projection
+    // + front-relative depth (src/splat_modifier.hpp), never a 3D ball/shell
+    // around a marching stamp centre, and the SDF oracle is not consulted
+    // (it is stale after any modifier move/carve). Strength is the TOTAL
+    // effect of the stroke, so drag speed and stamp overlap do not compound.
+    if (sz.isEmpty())
+        return false;
+    const uint8_t *rasterBits = reinterpret_cast<const uint8_t *>(s.raster.constBits());
+    const int rw = s.raster.width();
+    const int rh = s.raster.height();
+    if (!rasterBits || rw <= 0 || rh <= 0)
+        return false;
+
+    const std::vector<float> edt = mask::signedDistanceField(rasterBits, rw, rh, 0);
+    splatglue::BBox bb;
+    if (!splatglue::regionBBox(edt.data(), rw, rh, bb))
+        return false; // empty region: no-op
+
+    const float strength = std::max(0.0f, std::min(1.0f, s.strength));
+    const float brushRadiusPx = std::max(1.0f, s.brushRadiusPx);
+    const float featherPx = brushRadiusPx; // frozen at press, screen-constant
+    const float frontTol = splatmodifier::frontTolWorld();
+    const float tanHalfFov = std::tan(kFovDeg * 0.5f * kDeg2Rad);
+
+    const QMatrix4x4 model = modelInv.inverted();
+    const QVector3D viewN = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
+    const QVector3D nView = viewN.lengthSquared() > 1e-8f ? viewN.normalized() : QVector3D(0, 0, 1);
+
+    ViewFrame vf;
+    std::copy(model.constData(), model.constData() + 16, vf.model);
+    vf.camDist = camDist;
+    vf.tanHalfFov = tanHalfFov;
+    vf.aspect = sz.height() > 0 ? float(sz.width()) / float(sz.height()) : 1.0f;
+    vf.fbW = sz.width();
+    vf.fbH = sz.height();
+
+    // --- Candidates: active-layer splats projecting inside the region -------
+    // Enumerated deterministically (bucket keys sorted, bucket order kept)
+    // over the whole active layer: the old ball-gather approximation could
+    // miss splats projecting into the region, which is unacceptable for
+    // erase correctness. Each candidate is its own front witness.
+    struct Cand {
+        int64_t key = 0;   // EMISSION bucket key (never recomputed)
+        size_t idx = 0;    // index inside that bucket
+        Splat splat{};     // pre-stroke copy (appearance + transform inputs)
+        float sx = 0.0f, sy = 0.0f;
+        float depthDot = 0.0f;  // dot(pos, nView); larger = closer
+        float radiusPx = 1.0f;
+        float camDepth = 0.0f;  // camera distance of the splat (world)
+        float weight = 0.0f;    // EDT feather weight at the pixel
+        float behind = 0.0f;
+        bool affected = false;
+    };
+    const SplatVolume &vol = m_layers.activeVolume();
+    std::vector<int64_t> keys;
+    keys.reserve(vol.buckets().size());
+    for (const auto &kv : vol.buckets())
+        keys.push_back(kv.first);
+    std::sort(keys.begin(), keys.end());
+
+    const bool wantSnapshot = s.kind == StrokeKind::Smooth;
+    std::vector<float> allPos; // Smooth grid snapshot: EVERY active splat's
+                               // position, in the same sorted order. The grid
+                               // only ever queries Rn neighbourhoods, so a
+                               // superset snapshot gives identical planes/
+                               // counts to "affected + Rn neighbours" while
+                               // keeping neighbour context outside the region.
+    if (wantSnapshot)
+        allPos.reserve(3 * vol.totalSplats());
+
+    std::vector<Cand> cands;
+    const float marginPx = 4.0f; // bbox expansion for the projection prune
+    for (int64_t key : keys) {
+        const auto bit = vol.buckets().find(key);
+        if (bit == vol.buckets().end())
+            continue;
+        for (size_t idx = 0; idx < bit->second.size(); ++idx) {
+            const Splat &sp = bit->second[idx];
+            if (wantSnapshot) {
+                allPos.push_back(sp.pos[0]);
+                allPos.push_back(sp.pos[1]);
+                allPos.push_back(sp.pos[2]);
+            }
+            const sdf::Vec w = xformPoint(vf.model, sdf::Vec{sp.pos[0], sp.pos[1], sp.pos[2]});
+            float sx = 0.0f, sy = 0.0f;
+            if (!projectToMask(vf, w, sx, sy))
+                continue; // at/behind the camera
+            if (sx < float(bb.x0) - marginPx || sx > float(bb.x1) + marginPx ||
+                sy < float(bb.y0) - marginPx || sy > float(bb.y1) + marginPx)
+                continue;
+            const int ix = int(std::lround(sx));
+            const int iy = int(std::lround(sy));
+            if (ix < 0 || ix >= rw || iy < 0 || iy >= rh)
+                continue;
+            const float edtVal = edt[size_t(iy) * size_t(rw) + size_t(ix)];
+            if (edtVal > 0.0f)
+                continue; // projected pixel outside the painted region
+            const float depthW = camDist - w.z;
+            if (depthW <= 1e-3f)
+                continue;
+            const float rWorld = splatmodifier::maxScaleOf(sp.scale);
+            const float radiusPx =
+                std::max(1.0f, rWorld * (0.5f * float(sz.height())) / (depthW * tanHalfFov));
+            Cand c;
+            c.key = key;
+            c.idx = idx;
+            c.splat = sp;
+            c.sx = sx;
+            c.sy = sy;
+            c.depthDot = sp.pos[0] * nView.x() + sp.pos[1] * nView.y() + sp.pos[2] * nView.z();
+            c.radiusPx = radiusPx;
+            c.camDepth = depthW;
+            c.weight = splatmodifier::weightFromEdt(edtVal, featherPx);
+            cands.push_back(c);
+        }
+    }
+    if (cands.empty())
+        return false;
+
+    // --- Front raster + behind-front band selection --------------------------
+    std::vector<splatglue::ProjSplat> proj;
+    proj.reserve(cands.size());
+    for (const Cand &c : cands)
+        proj.push_back(splatglue::ProjSplat{c.sx, c.sy, c.depthDot, c.radiusPx});
+    splatmodifier::FrontRaster front;
+    front.build(proj, bb, 4.0f);
+
+    std::vector<size_t> affectedIdx;
+    for (size_t i = 0; i < cands.size(); ++i) {
+        Cand &c = cands[i];
+        float behind = 0.0f;
+        if (!front.behind(c.sx, c.sy, c.depthDot, behind))
+            continue; // cannot happen for candidates (own witness), defensive
+        c.behind = behind;
+        bool aff = false;
+        if (s.kind == StrokeKind::Erase) {
+            const float wpp = worldPerPx(c.camDepth, sz.height());
+            const float maxBehind =
+                splatmodifier::eraseMaxBehind(s.eraseDepth, brushRadiusPx, wpp);
+            aff = splatmodifier::inEraseBand(behind, frontTol, maxBehind);
+        } else {
+            aff = splatmodifier::inFrontLayer(behind, frontTol,
+                                              splatmodifier::maxScaleOf(c.splat.scale));
+        }
+        c.affected = aff;
+        if (aff)
+            affectedIdx.push_back(i);
+    }
+    if (affectedIdx.empty())
+        return false;
+
+    // Emission-bucket locators -> per-splat data for the mutation passes.
+    struct Loc {
+        int64_t key;
+        size_t idx;
+        bool operator==(const Loc &o) const { return key == o.key && idx == o.idx; }
+    };
+    struct LocHash {
+        size_t operator()(const Loc &l) const noexcept {
+            uint64_t h = uint64_t(l.key) * 0x9E3779B97F4A7C15ull ^
+                         (uint64_t(l.idx) + 0x9E3779B97F4A7C15ull);
+            h ^= h >> 33;
+            h *= 0xFF51AFD7ED558CCDull;
+            h ^= h >> 33;
+            return size_t(h);
+        }
+    };
+
+    bool anyApplied = false;
+
+    if (s.kind == StrokeKind::Erase) {
+        std::unordered_map<Loc, float, LocHash> wByLoc;
+        wByLoc.reserve(affectedIdx.size());
+        for (size_t i : affectedIdx)
+            wByLoc[{cands[i].key, cands[i].idx}] = cands[i].weight;
+        const int applied = m_layers.activeVolume().modifyAll(
+            [&](int64_t key, size_t idx, Splat &sp) -> bool {
+                const auto it = wByLoc.find(Loc{key, idx});
+                if (it == wByLoc.end())
+                    return false;
+                const float op = std::max(0.0f, sp.opacity - strength * it->second);
+                if (op == sp.opacity)
+                    return false;
+                sp.opacity = op;
+                return true;
+            });
+        if (applied > 0) {
+            // Sync first (partial cuts with no culled splat still reach the
+            // composite), then compact: eraseFinish -> removeCulledActive
+            // relayouts when anything was culled, superseding the sync.
+            syncMirrorDirtyCells();
+            eraseFinish();
+            anyApplied = true;
+        }
+    } else if (s.kind == StrokeKind::Flatten) {
+        // ONE plane per stroke from all affected front splats (pre-stroke
+        // positions); fallback = camera-facing plane through their centroid.
+        std::vector<Splat> aff;
+        aff.reserve(affectedIdx.size());
+        for (size_t i : affectedIdx)
+            aff.push_back(cands[i].splat);
+        const float fb[3] = {nView.x(), nView.y(), nView.z()};
+        const SplatFrame frame = splatLocalFrame(aff.data(), int(aff.size()), fb);
+        float planeN[3];
+        if (frame.valid) {
+            planeN[0] = frame.normal[0];
+            planeN[1] = frame.normal[1];
+            planeN[2] = frame.normal[2];
+        } else {
+            planeN[0] = fb[0];
+            planeN[1] = fb[1];
+            planeN[2] = fb[2];
+        }
+        const float planeD =
+            frame.center[0] * planeN[0] + frame.center[1] * planeN[1] + frame.center[2] * planeN[2];
+
+        std::unordered_map<Loc, float, LocHash> wByLoc;
+        wByLoc.reserve(affectedIdx.size());
+        for (size_t i : affectedIdx)
+            wByLoc[{cands[i].key, cands[i].idx}] = cands[i].weight;
+        const int applied = m_layers.activeVolume().modifyAll(
+            [&](int64_t key, size_t idx, Splat &sp) -> bool {
+                const auto it = wByLoc.find(Loc{key, idx});
+                if (it == wByLoc.end())
+                    return false;
+                const float d = sp.pos[0] * planeN[0] + sp.pos[1] * planeN[1] +
+                                sp.pos[2] * planeN[2] - planeD;
+                const float step = d * strength * it->second; // <= 1x: never overshoots
+                if (step == 0.0f)
+                    return false;
+                sp.pos[0] -= step * planeN[0];
+                sp.pos[1] -= step * planeN[1];
+                sp.pos[2] -= step * planeN[2];
+                return true;
+            });
+        if (applied > 0) {
+            syncMirrorDirtyCells();
+            anyApplied = true;
+        }
+    } else { // Smooth
+        // Rn from the affected set's median camera depth (one value).
+        std::vector<float> depths;
+        depths.reserve(affectedIdx.size());
+        for (size_t i : affectedIdx)
+            depths.push_back(cands[i].camDepth);
+        std::sort(depths.begin(), depths.end());
+        const float medianDepth = depths[depths.size() / 2];
+        const float Rn = std::max(0.5f * brushRadiusPx * worldPerPx(medianDepth, sz.height()),
+                                  4.0f * splatcfg::kCellSize);
+        splatsmooth::NeighborGrid grid;
+        grid.build(allPos.data(), int(allPos.size() / 3), Rn);
+
+        // Packed affected positions (pre-move snapshot), in candidate order.
+        std::vector<float> affPos;
+        affPos.reserve(3 * affectedIdx.size());
+        for (size_t i : affectedIdx) {
+            affPos.push_back(cands[i].splat.pos[0]);
+            affPos.push_back(cands[i].splat.pos[1]);
+            affPos.push_back(cands[i].splat.pos[2]);
+        }
+
+        // Move pass: one Jacobi (snapshot) step per affected splat — pull
+        // onto the local mean plane + tangential relax, scaled by
+        // strength * w, step clamped per splat. Moves are computed fully
+        // from the snapshot BEFORE any mutation or emission.
+        std::unordered_map<Loc, std::array<float, 3>, LocHash> moveByLoc;
+        moveByLoc.reserve(affectedIdx.size());
+        const float kT = splatcfg::kSmoothTangential;
+        for (size_t j = 0; j < affectedIdx.size(); ++j) {
+            const Cand &c = cands[affectedIdx[j]];
+            float cent[3], nrm[3];
+            int nn = 0;
+            if (!grid.plane(c.splat.pos, cent, nrm, nn)) {
+                // Too few / isotropic neighbours: keep the centroid (plane()
+                // still writes it) with the splat's own stored normal.
+                nrm[0] = c.splat.normal[0];
+                nrm[1] = c.splat.normal[1];
+                nrm[2] = c.splat.normal[2];
+            }
+            const float d0 = cent[0] - c.splat.pos[0];
+            const float d1 = cent[1] - c.splat.pos[1];
+            const float d2 = cent[2] - c.splat.pos[2];
+            const float dn = d0 * nrm[0] + d1 * nrm[1] + d2 * nrm[2];
+            float mx = (nrm[0] * dn + (d0 - nrm[0] * dn) * kT) * strength * c.weight;
+            float my = (nrm[1] * dn + (d1 - nrm[1] * dn) * kT) * strength * c.weight;
+            float mz = (nrm[2] * dn + (d2 - nrm[2] * dn) * kT) * strength * c.weight;
+            const float len2 = mx * mx + my * my + mz * mz;
+            if (len2 <= 1e-14f)
+                continue;
+            const float rSplat = brushRadiusPx * worldPerPx(c.camDepth, sz.height());
+            const float stepMax = splatcfg::kSmoothStepMaxScale * rSplat;
+            const float len = std::sqrt(len2);
+            if (len > stepMax && len > 0.0f) {
+                const float sc = stepMax / len;
+                mx *= sc;
+                my *= sc;
+                mz *= sc;
+            }
+            moveByLoc[{c.key, c.idx}] = {mx, my, mz};
+        }
+
+        // Fill candidates from the PRE-MOVE snapshot (sources = affected
+        // front splats only, in sorted candidate order -> reproducible).
+        std::vector<splatsmooth::Candidate> fillCands;
+        if (s.smoothFill > 0.0f) {
+            const int target =
+                int(std::lround(s.smoothFill * float(splatcfg::kSmoothTargetNeighborsMax)));
+            if (target > 0) {
+                splatsmooth::densify(affPos.data(), int(affectedIdx.size()), grid, target,
+                                     splatcfg::kSmoothEmitPerSplat,
+                                     splatcfg::kSmoothEmitRadiusScale, seed, fillCands);
+            }
+        }
+
+        // Apply the moves (mutation pass, separate from emission so emitting
+        // into buckets mid-sweep cannot invalidate the snapshot).
+        const int appliedMoves = m_layers.activeVolume().modifyAll(
+            [&](int64_t key, size_t idx, Splat &sp) -> bool {
+                const auto it = moveByLoc.find(Loc{key, idx});
+                if (it == moveByLoc.end())
+                    return false;
+                sp.pos[0] += it->second[0];
+                sp.pos[1] += it->second[1];
+                sp.pos[2] += it->second[2];
+                return true;
+            });
+
+        // Fill pass: emit after the move pass, bounded by the per-stroke cap
+        // and the global remaining capacity. Fill splats copy the source
+        // (pre-stroke) appearance; only `pos` differs. They are NOT stamped
+        // into the SDF oracle (same as the old per-stamp fill).
+        const size_t budget = std::min<size_t>(size_t(splatcfg::kSmoothMaxFillPerStroke),
+                                               m_layers.remainingCapacity());
+        size_t emitted = 0;
+        for (const splatsmooth::Candidate &fc : fillCands) {
+            if (emitted >= budget)
+                break;
+            if (fc.src < 0 || size_t(fc.src) >= affectedIdx.size())
+                continue;
+            const Splat &srcSplat = cands[affectedIdx[size_t(fc.src)]].splat;
+            SplatSeed sd;
+            sd.pos[0] = fc.pos[0];
+            sd.pos[1] = fc.pos[1];
+            sd.pos[2] = fc.pos[2];
+            sd.radius = srcSplat.scale[0];
+            sd.flat = srcSplat.scale[0] > 1e-6f ? srcSplat.scale[2] / srcSplat.scale[0]
+                                                 : splatcfg::kFlat;
+            for (int k = 0; k < 4; ++k) sd.quat[k] = srcSplat.quat[k];
+            for (int k = 0; k < 3; ++k) sd.rgb[k] = srcSplat.rgb[k];
+            sd.opacity = srcSplat.opacity;
+            sd.falloff = srcSplat.falloff;
+            for (int k = 0; k < 3; ++k) sd.normal[k] = srcSplat.normal[k];
+            sd.ao = srcSplat.ao;
+            sd.relief = srcSplat.relief;
+            if (m_layers.emitSeedsActive(&sd, 1) == 0)
+                break; // hard cap reached
+            ++emitted;
+        }
+
+        if (appliedMoves > 0 || emitted > 0) {
+            syncMirrorDirtyCells();
+            anyApplied = true;
+        }
+    }
+
+    if (anyApplied && m_window)
+        m_window->markProjectDirty();
+    return anyApplied;
 }
 
 void PlaneRenderer::splatCompute(VkCommandBuffer cb)
@@ -2234,9 +2337,25 @@ void PlaneRenderer::requestCommit()
         return;
     m_pending.raster = m_canvas.image();
     m_pending.color = m_objectColor;
-    m_pending.widthPx = m_brushWidthPx;
-    m_pending.hardness = m_brushHardness;
+    if (m_modifierActive) {
+        // Two-phase modifier stroke: carry the press-frozen parameters; the
+        // kind field routes the deferred dispatch to commitModifierStroke.
+        m_pending.kind = m_modifierKind;
+        m_pending.strength = m_modStrength;
+        m_pending.eraseDepth = m_modEraseDepth;
+        m_pending.smoothFill = m_modSmoothFill;
+        m_pending.brushRadiusPx = m_modBrushRadiusPx;
+        m_pending.widthPx = 2.0f * m_modBrushRadiusPx;
+        m_pending.hardness = 1.0f;
+    } else {
+        m_pending.kind = StrokeKind::Glue;
+        m_pending.widthPx = m_brushWidthPx;
+        m_pending.hardness = m_brushHardness;
+    }
     m_canvas.clear();
+    m_modifierActive = false;
+    m_outlineValid = false;
+    m_modifierOutline.clear();
     m_pendingCommit = true;
 }
 
@@ -2244,9 +2363,9 @@ void PlaneRenderer::commitStroke(bool splatGlue)
 {
     // Actual work is deferred to startNextFrame (needs the current orbit/size).
     requestCommit();
-    // Only mark the pending commit as SplatGlue when there is actually a raster
+    // Only mark the pending commit as Glue when there is actually a raster
     // to commit (an empty canvas leaves m_pendingCommit false).
-    m_pendingSplatGlue = splatGlue && m_pendingCommit;
+    m_pendingKind = (splatGlue && m_pendingCommit) ? PendingKind::Glue : PendingKind::None;
 }
 
 void PlaneRenderer::clearAll()
@@ -2264,7 +2383,11 @@ void PlaneRenderer::cancelTransientStroke()
     m_hover = Nearest{};
     m_anchor = Nearest{};
     m_pendingCommit = false;
-    m_pendingSplatGlue = false;
+    m_pendingKind = PendingKind::None;
+    // Modifier-stroke state must never fire into a swapped-in layer either.
+    m_modifierActive = false;
+    m_outlineValid = false;
+    m_modifierOutline.clear();
     // Glue-stroke base/contact state must never fire into a swapped-in layer.
     m_glueStroke = false;
     m_glueBase.clear();
@@ -3085,7 +3208,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     m_glueBase.clear();
     m_gluePlaneValid = false;
     m_glueHoverValid = false;
-    m_pendingSplatGlue = false;
+    m_pendingKind = PendingKind::None;
     return true;
 }
 
@@ -3646,22 +3769,29 @@ void PlaneRenderer::startNextFrame()
     const float camDist = m_window->camDist();
     const QMatrix4x4 model = m_window->modelMatrix();
 
-    // Commit a finished SplatGlue stroke: the whole 2D region (rasterised during
-    // the drag) becomes one deferred splat cloud. SplatPaint emits live during the
-    // drag (no canvas/commit).
+    // Commit a finished stroke: the whole 2D region (rasterised during the
+    // drag) becomes one deferred splat cloud (Glue) or one modifier
+    // application (Flatten/Smooth/Erase). SplatPaint emits live during the
+    // drag (no canvas/commit). Dispatch uses the orbit at frame time.
     if (m_pendingCommit) {
         m_pendingCommit = false;
         const Stroke &s = m_pending;
-        if (m_pendingSplatGlue) {
+        if (m_pendingKind == PendingKind::Glue) {
             const QMatrix4x4 modelInv = model.inverted();
             commitSplatGlueStroke(s, sz, camDist, modelInv, nextSplatSeed());
-            m_pendingSplatGlue = false;
+        } else if (m_pendingKind == PendingKind::Modifier) {
+            const QMatrix4x4 modelInv = model.inverted();
+            commitModifierStroke(s, sz, camDist, modelInv, nextSplatSeed());
         }
+        m_pendingKind = PendingKind::None;
         m_pending = Stroke{};
         m_anchor = Nearest{};
     }
 
-    // Upload the active stroke texture when it changed (SplatGlue 2D preview).
+    // Upload the active stroke texture when it changed (stroke 2D preview).
+    // Capture the dirty flag BEFORE the upload clears it: the modifier
+    // outline below recomputes only when the canvas changed since last frame.
+    const bool strokeCanvasChanged = m_canvas.isDirty();
     if (m_canvas.isDirty() && m_canvas.hasContent())
         uploadCanvas(0);
 
@@ -3784,6 +3914,52 @@ void PlaneRenderer::startNextFrame()
         m_devFuncs->vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_texLayout,
                                             0, 1, &m_activeSet, 0, nullptr);
         m_devFuncs->vkCmdDraw(cb, 6, 1, 0, 0);
+    }
+
+    // Modifier outline: solid dark-blue closed contour of the painted region
+    // over the translucent blue fill. Recomputed only when the canvas changed
+    // since the last frame; partial outline past kLineVertsMax is dropped by
+    // lineSeg's existing guard. Own begin/flush so neither the brush preview
+    // nor the Glue guide below is affected.
+    if (m_modifierActive && m_canvas.hasContent()) {
+        if (strokeCanvasChanged || !m_outlineValid) {
+            m_modifierOutline.clear();
+            const QImage &img = m_canvas.image();
+            const uint8_t *bits = reinterpret_cast<const uint8_t *>(img.constBits());
+            int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+            if (bits && mask::alphaBounds(bits, img.width(), img.height(), bx0, by0, bx1, by1, 0)) {
+                const int cw = bx1 - bx0 + 1;
+                const int ch = by1 - by0 + 1;
+                std::vector<uint8_t> cropped(size_t(cw) * size_t(ch) * 4);
+                const int stride = img.bytesPerLine();
+                for (int y = 0; y < ch; ++y) {
+                    const uint8_t *row = bits + size_t(by0 + y) * size_t(stride) + size_t(bx0) * 4;
+                    std::memcpy(&cropped[size_t(y) * size_t(cw) * 4], row, size_t(cw) * 4);
+                }
+                m_modifierOutline = mask::extractContours(cropped.data(), cw, ch, 0);
+                for (auto &loop : m_modifierOutline)
+                    for (mask::Pt2 &pt : loop) {
+                        pt.x += float(bx0);
+                        pt.y += float(by0);
+                    }
+            }
+            m_outlineValid = true;
+        }
+        if (!m_modifierOutline.empty()) {
+            const QVector3D col(0.04f, 0.12f, 0.55f); // solid dark blue
+            lineBegin();
+            for (const auto &loop : m_modifierOutline) {
+                if (loop.size() < 2)
+                    continue;
+                const size_t nl = loop.size();
+                for (size_t i = 0; i < nl; ++i) {
+                    const mask::Pt2 &a = loop[i];
+                    const mask::Pt2 &b = loop[(i + 1) % nl]; // close the loop
+                    lineSeg(QPointF(a.x, a.y), QPointF(b.x, b.y), col);
+                }
+            }
+            lineFlush(cb, sz);
+        }
     }
 
     // Single 3D cursor guide (splat tools): a 2D handle disk at the cursor
@@ -4101,9 +4277,7 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
         // Cancel window-side transient stroke/drag state before the swap is
         // rendered, so no stale stroke can emit into the new active layer.
         m_drawing = false;
-        m_flattenStroke = false;
-        m_smoothStroke = false;
-        m_eraseStroke = false;
+        m_modifierStroke = false;
         m_draggingCursor = false;
         m_panning = false;
         m_trackball = false;
@@ -4372,9 +4546,11 @@ void TriangleWindow::setActiveLayer(int index)
 void TriangleWindow::setTool(Tool t)
 {
     m_tool = t;
-    m_flattenStroke = false;
-    m_smoothStroke = false;
-    m_eraseStroke = false;
+    // A mid-drag switch aborts the modifier stroke (and its painted region)
+    // instead of leaving canvas content the release could mis-commit.
+    if (m_modifierStroke && m_renderer)
+        m_renderer->cancelModifierStroke();
+    m_modifierStroke = false;
     // A tool switch mid-drag must never leave a transient drag stuck; clear the
     // flags so rotating/panning/cursor-drag do not continue.
     m_trackball = false;
@@ -4630,9 +4806,19 @@ void TriangleWindow::paintTo(const QPointF &pos)
     // splat path the stroke plane is armed at the cursor depth, so paintDepth ==
     // cursorDepth and (paintDepth / m_camDist) ~= 1: the 2D preview stays a constant
     // screen size while the emitted splats' WORLD size scales as 1/zoom.
+    // Modifier strokes bypass the Glue paintDepth ratio entirely: screen-constant
+    // radius frozen at press (brushRadius * dpr), hard translucent-blue disks in
+    // flat/max compositing so the fill stays uniform under overlap.
+    const bool modifier = m_modifierStroke;
     const float paintDepth = m_renderer->paintDepth();
-    const int radiusPx = qMax(
-        1, static_cast<int>(static_cast<float>(m_brushRadius) * dpr * (paintDepth / m_camDist) + 0.5f));
+    const int radiusPx =
+        modifier ? qMax(1, m_modBrushRadiusPx)
+                 : qMax(1, static_cast<int>(static_cast<float>(m_brushRadius) * dpr *
+                                                (paintDepth / m_camDist) +
+                                            0.5f));
+    const QColor stampColor = modifier ? QColor(35, 95, 255, 128) : m_brushColor;
+    const float stampHardness = modifier ? 1.0f : m_brushHardness;
+    const sdf::BrushTip stampTip = modifier ? sdf::BrushTip::Circle : m_brushTip;
 
     int ix = static_cast<int>(px / static_cast<float>(sz.width()) * cw);
     int iy = static_cast<int>(py / static_cast<float>(sz.height()) * ch);
@@ -4641,7 +4827,7 @@ void TriangleWindow::paintTo(const QPointF &pos)
     const QPointF cur(static_cast<qreal>(ix), static_cast<qreal>(iy));
 
     if (!m_haveLast) {
-        canvas.stamp(ix, iy, radiusPx, m_brushColor, m_brushHardness, m_brushTip);
+        canvas.stamp(ix, iy, radiusPx, stampColor, stampHardness, stampTip, modifier);
         m_lastPixel = cur;
         m_haveLast = true;
         return;
@@ -4652,13 +4838,13 @@ void TriangleWindow::paintTo(const QPointF &pos)
     const float dist = std::sqrt(static_cast<float>(d.x() * d.x() + d.y() * d.y()));
     const int steps = static_cast<int>(dist / step);
     if (steps <= 0) {
-        canvas.stamp(ix, iy, radiusPx, m_brushColor, m_brushHardness, m_brushTip);
+        canvas.stamp(ix, iy, radiusPx, stampColor, stampHardness, stampTip, modifier);
     } else {
         for (int i = 1; i <= steps; ++i) {
             const float f = static_cast<float>(i) / static_cast<float>(steps);
             const QPointF p = m_lastPixel + d * f;
-            canvas.stamp(static_cast<int>(p.x()), static_cast<int>(p.y()), radiusPx, m_brushColor,
-                         m_brushHardness, m_brushTip);
+            canvas.stamp(static_cast<int>(p.x()), static_cast<int>(p.y()), radiusPx, stampColor,
+                         stampHardness, stampTip, modifier);
         }
     }
     m_lastPixel = cur;
@@ -4962,125 +5148,32 @@ void TriangleWindow::mousePressEvent(QMouseEvent *event)
             markProjectDirty();
             requestRepaint();
         }
-        if (m_tool == Tool::Flatten && m_renderer) {
-            // Flatten stroke: freeze the reference plane (PCA of the splats under
-            // the brush at the front surface; fallback = camera-facing plane) and
-            // apply the first stamp immediately. All math is in MODEL space, matching
-            // the SplatVolume store; the cursor is converted with modelInv.
-            m_flattenStroke = true;
-            m_haveLast = true;
+        if ((m_tool == Tool::Flatten || m_tool == Tool::Smooth || m_tool == Tool::Erase) &&
+            m_renderer) {
+            // Two-phase modifier stroke (same shape as Glue): freeze the tool
+            // parameters + screen-constant brush radius at press, then paint
+            // the region on the Canvas (translucent blue, flat/max fill) during
+            // the drag. NOTHING is mutated until the deferred commit on release.
+            m_modifierStroke = true;
+            m_modTool = m_tool;
+            m_modStrength = m_tool == Tool::Flatten  ? m_flattenStrength
+                            : m_tool == Tool::Smooth ? m_smoothStrength
+                                                     : m_eraseStrength;
+            m_modEraseDepth = m_eraseDepth;
+            m_modSmoothFill = m_smoothFill;
+            const float dpr = static_cast<float>(devicePixelRatio());
+            m_modBrushRadiusPx =
+                qMax(1, static_cast<int>(static_cast<float>(m_brushRadius) * dpr + 0.5f));
+            const StrokeKind kind = m_tool == Tool::Flatten  ? StrokeKind::Flatten
+                                    : m_tool == Tool::Smooth ? StrokeKind::Smooth
+                                                             : StrokeKind::Erase;
+            m_renderer->clearStrokePlane();
+            m_renderer->beginModifierStroke(kind, m_modStrength, m_modEraseDepth,
+                                            m_modSmoothFill, float(m_modBrushRadiusPx));
+            m_haveLast = false;
             m_lastPos = event->position();
             m_lastSplatPx = devicePx;
-            const QSize sz = swapChainImageSize();
-            const QMatrix4x4 model = modelMatrix();
-            const QMatrix4x4 modelInv = model.inverted();
-            const float dpr = static_cast<float>(devicePixelRatio());
-            // Front visible-surface point under the cursor (model space).
-            QVector3D pModel;
-            if (!m_renderer->frontHitModel(devicePx, pModel)) {
-                const float cd = std::max(0.05f, cursorDepth());
-                pModel = modelInv.map(screenToWorld(devicePx, cd, sz, m_camDist));
-            }
-            // Brush footprint radius in world units (rigid model => same in model).
-            const float hitDepth = std::max(0.05f, m_camDist - model.map(pModel).z());
-            const float ringPx = static_cast<float>(m_brushRadius) * dpr;
-            const float R = ringPx * worldPerPx(hitDepth, sz.height());
-            float pModelf[3] = { pModel.x(), pModel.y(), pModel.z() };
-            const std::vector<Splat> gathered =
-                m_renderer->activeSplatVolume().gatherInRadius(pModelf, R);
-            QVector3D fb = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
-            if (fb.lengthSquared() < 1e-8f)
-                fb = QVector3D(0.0f, 0.0f, 1.0f);
-            fb.normalize();
-            float fbN[3] = { fb.x(), fb.y(), fb.z() };
-            const SplatFrame fr =
-                splatLocalFrame(gathered.data(), int(gathered.size()), fbN);
-            if (fr.valid) {
-                m_flattenPlaneN = QVector3D(fr.normal[0], fr.normal[1], fr.normal[2]);
-            } else {
-                m_flattenPlaneN = fb;
-            }
-            m_flattenPlaneD = QVector3D::dotProduct(pModel, m_flattenPlaneN);
-            float pn[3] = { m_flattenPlaneN.x(), m_flattenPlaneN.y(), m_flattenPlaneN.z() };
-            m_renderer->flattenStamp(pModelf, R, m_flattenStrength, pn, m_flattenPlaneD);
-            markProjectDirty();
-            requestRepaint();
-            return;
-        }
-        if (m_tool == Tool::Smooth && m_renderer) {
-            // Smooth stroke: freeze a camera-facing plane through the front point so
-            // the stamp centers march at constant depth (same stability as Flatten).
-            // All math is MODEL space; the cursor is converted with modelInv. No
-            // geometric reference plane: each stamp just averages its neighbours.
-            m_smoothStroke = true;
-            m_haveLast = true;
-            m_lastPos = event->position();
-            m_lastSplatPx = devicePx;
-            const QSize sz = swapChainImageSize();
-            const QMatrix4x4 model = modelMatrix();
-            const QMatrix4x4 modelInv = model.inverted();
-            const float dpr = static_cast<float>(devicePixelRatio());
-            // Front visible-surface point under the cursor (model space).
-            QVector3D pModel;
-            if (!m_renderer->frontHitModel(devicePx, pModel)) {
-                const float cd = std::max(0.05f, cursorDepth());
-                pModel = modelInv.map(screenToWorld(devicePx, cd, sz, m_camDist));
-            }
-            QVector3D N = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
-            if (N.lengthSquared() < 1e-8f)
-                N = QVector3D(0.0f, 0.0f, 1.0f);
-            N.normalize();
-            m_smoothPlaneN = N;
-            m_smoothPlaneD = QVector3D::dotProduct(pModel, N);
-            // Brush footprint radius in world units (rigid model => same in model).
-            const float hitDepth = std::max(0.05f, m_camDist - model.map(pModel).z());
-            const float ringPx = static_cast<float>(m_brushRadius) * dpr;
-            const float R = ringPx * worldPerPx(hitDepth, sz.height());
-            // Neighbourhood radius: half the brush, floored so it never undershoots
-            // the splat spacing (a few cells).
-            const float Rn = std::max(0.5f * R, 4.0f * splatcfg::kCellSize);
-            float pModelf[3] = { pModel.x(), pModel.y(), pModel.z() };
-            m_renderer->smoothStamp(pModelf, R, Rn, m_smoothStrength, m_smoothFill);
-            markProjectDirty();
-            requestRepaint();
-            return;
-        }
-        if (m_tool == Tool::Erase && m_renderer) {
-            // Eraser stroke: freeze a camera-facing plane through the front point
-            // (the erase axis is its normal) and apply the first stamp. All math is
-            // MODEL space; the cursor is converted with modelInv. The physical
-            // compaction is deferred to the release (eraseFinish).
-            m_eraseStroke = true;
-            m_haveLast = true;
-            m_lastPos = event->position();
-            m_lastSplatPx = devicePx;
-            const QSize sz = swapChainImageSize();
-            const QMatrix4x4 model = modelMatrix();
-            const QMatrix4x4 modelInv = model.inverted();
-            const float dpr = static_cast<float>(devicePixelRatio());
-            // Front visible-surface point under the cursor (model space).
-            QVector3D pModel;
-            if (!m_renderer->frontHitModel(devicePx, pModel)) {
-                const float cd = std::max(0.05f, cursorDepth());
-                pModel = modelInv.map(screenToWorld(devicePx, cd, sz, m_camDist));
-            }
-            QVector3D N = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
-            if (N.lengthSquared() < 1e-8f)
-                N = QVector3D(0.0f, 0.0f, 1.0f);
-            N.normalize();
-            m_erasePlaneN = N;
-            m_erasePlaneD = QVector3D::dotProduct(pModel, N);
-            // Brush footprint radius in world units (rigid model => same in model).
-            const float hitDepth = std::max(0.05f, m_camDist - model.map(pModel).z());
-            const float ringPx = static_cast<float>(m_brushRadius) * dpr;
-            const float R = ringPx * worldPerPx(hitDepth, sz.height());
-            float centerM[3] = { pModel.x(), pModel.y(), pModel.z() };
-            // The shell axis points INTO the scene ("along" positive = deeper), so
-            // it is the model-space view direction, opposite to the camera-facing
-            // plane normal N. splat_erase.hpp expects that convention.
-            float axis[3] = { -N.x(), -N.y(), -N.z() };
-            m_renderer->eraseStamp(centerM, R, axis, m_eraseDepth * R, m_eraseStrength);
-            markProjectDirty();
+            paintTo(event->position());
             requestRepaint();
             return;
         }
@@ -5152,157 +5245,10 @@ void TriangleWindow::mouseMoveEvent(QMouseEvent *event)
         else
             rotateAxis(m_gizmoElem - 2, static_cast<float>(delta.x()) * 0.5f);
         m_lastPos = event->position();
-    } else if (m_flattenStroke && m_renderer) {
-        // Flatten stroke: apply the planarize movement at each stamp along the
-        // drag path; the reference plane stays frozen for the whole stroke. Each
-        // stamp center is the cursor ray's intersection with the frozen plane
-        // (model space), so the brush marches along the surface instead of sliding
-        // on the camera plane.
-        const QSize sz = swapChainImageSize();
-        if (sz.isEmpty())
-            return;
-        const QPointF devicePx = event->position() * static_cast<qreal>(devicePixelRatio());
-        const QMatrix4x4 model = modelMatrix();
-        const QMatrix4x4 modelInv = model.inverted();
-        const float dpr = static_cast<float>(devicePixelRatio());
-        const float ringPx = static_cast<float>(m_brushRadius) * dpr;
-        const QVector3D N = m_flattenPlaneN;
-        const float D = m_flattenPlaneD;
-        float pn[3] = { N.x(), N.y(), N.z() };
-        const float step = qMax(1.0f, ringPx * 0.25f);
-        const QPointF d = devicePx - m_lastSplatPx;
-        const float dist = std::sqrt(static_cast<float>(d.x() * d.x() + d.y() * d.y()));
-        const int steps = static_cast<int>(dist / step);
-        auto stampAt = [&](const QPointF &p) {
-            QVector3D ro, rd;
-            cursorRay(sz, modelInv, m_camDist, p, ro, rd); // model-space ray
-            const float denom = QVector3D::dotProduct(rd, N);
-            QVector3D center;
-            if (std::fabs(denom) > 1e-4f) {
-                // Ray/plane intersection with the frozen reference plane.
-                const float t = (D - QVector3D::dotProduct(ro, N)) / denom;
-                center = ro + rd * t;
-            } else {
-                // Ray parallel to the plane: fall back to the cursor unprojection.
-                const float cd = std::max(0.05f, cursorDepth());
-                center = modelInv.map(screenToWorld(p, cd, sz, m_camDist));
-            }
-            const float depth = std::max(0.05f, m_camDist - model.map(center).z());
-            const float R = ringPx * worldPerPx(depth, sz.height());
-            float centerM[3] = { center.x(), center.y(), center.z() };
-            m_renderer->flattenStamp(centerM, R, m_flattenStrength, pn, D);
-            markProjectDirty();
-        };
-        if (steps <= 0) {
-            stampAt(devicePx);
-        } else {
-            for (int i = 1; i <= steps; ++i) {
-                const float f = static_cast<float>(i) / static_cast<float>(steps);
-                stampAt(m_lastSplatPx + d * f);
-            }
-        }
-        m_lastSplatPx = devicePx;
-        requestRepaint();
-    } else if (m_smoothStroke && m_renderer) {
-        // Smooth stroke: apply one smoothing stamp at each step along the drag
-        // path; the camera-facing plane stays frozen for the whole stroke. Each
-        // stamp center is the cursor ray's intersection with that plane (model
-        // space), so the brush marches at constant depth.
-        const QSize sz = swapChainImageSize();
-        if (sz.isEmpty())
-            return;
-        const QPointF devicePx = event->position() * static_cast<qreal>(devicePixelRatio());
-        const QMatrix4x4 model = modelMatrix();
-        const QMatrix4x4 modelInv = model.inverted();
-        const float dpr = static_cast<float>(devicePixelRatio());
-        const float ringPx = static_cast<float>(m_brushRadius) * dpr;
-        const QVector3D N = m_smoothPlaneN;
-        const float D = m_smoothPlaneD;
-        const float step = qMax(1.0f, ringPx * 0.25f);
-        const QPointF d = devicePx - m_lastSplatPx;
-        const float dist = std::sqrt(static_cast<float>(d.x() * d.x() + d.y() * d.y()));
-        const int steps = static_cast<int>(dist / step);
-        auto stampAt = [&](const QPointF &p) {
-            QVector3D ro, rd;
-            cursorRay(sz, modelInv, m_camDist, p, ro, rd); // model-space ray
-            const float denom = QVector3D::dotProduct(rd, N);
-            QVector3D center;
-            if (std::fabs(denom) > 1e-4f) {
-                // Ray/plane intersection with the frozen camera-facing plane.
-                const float t = (D - QVector3D::dotProduct(ro, N)) / denom;
-                center = ro + rd * t;
-            } else {
-                // Ray parallel to the plane: fall back to the cursor unprojection.
-                const float cd = std::max(0.05f, cursorDepth());
-                center = modelInv.map(screenToWorld(p, cd, sz, m_camDist));
-            }
-            const float depth = std::max(0.05f, m_camDist - model.map(center).z());
-            const float R = ringPx * worldPerPx(depth, sz.height());
-            const float Rn = std::max(0.5f * R, 4.0f * splatcfg::kCellSize);
-            float centerM[3] = { center.x(), center.y(), center.z() };
-            m_renderer->smoothStamp(centerM, R, Rn, m_smoothStrength, m_smoothFill);
-            markProjectDirty();
-        };
-        if (steps <= 0) {
-            stampAt(devicePx);
-        } else {
-            for (int i = 1; i <= steps; ++i) {
-                const float f = static_cast<float>(i) / static_cast<float>(steps);
-                stampAt(m_lastSplatPx + d * f);
-            }
-        }
-        m_lastSplatPx = devicePx;
-        requestRepaint();
-    } else if (m_eraseStroke && m_renderer) {
-        // Eraser stroke: apply one erase stamp at each step along the drag path;
-        // the camera-facing plane stays frozen for the whole stroke. Each stamp
-        // center is the cursor ray's intersection with that plane (model space),
-        // so the brush marches at constant depth.
-        const QSize sz = swapChainImageSize();
-        if (sz.isEmpty())
-            return;
-        const QPointF devicePx = event->position() * static_cast<qreal>(devicePixelRatio());
-        const QMatrix4x4 model = modelMatrix();
-        const QMatrix4x4 modelInv = model.inverted();
-        const float dpr = static_cast<float>(devicePixelRatio());
-        const float ringPx = static_cast<float>(m_brushRadius) * dpr;
-        const QVector3D N = m_erasePlaneN;
-        const float D = m_erasePlaneD;
-        const float step = qMax(1.0f, ringPx * 0.25f);
-        const QPointF d = devicePx - m_lastSplatPx;
-        const float dist = std::sqrt(static_cast<float>(d.x() * d.x() + d.y() * d.y()));
-        const int steps = static_cast<int>(dist / step);
-        auto stampAt = [&](const QPointF &p) {
-            QVector3D ro, rd;
-            cursorRay(sz, modelInv, m_camDist, p, ro, rd); // model-space ray
-            const float denom = QVector3D::dotProduct(rd, N);
-            QVector3D center;
-            if (std::fabs(denom) > 1e-4f) {
-                // Ray/plane intersection with the frozen camera-facing plane.
-                const float t = (D - QVector3D::dotProduct(ro, N)) / denom;
-                center = ro + rd * t;
-            } else {
-                // Ray parallel to the plane: fall back to the cursor unprojection.
-                const float cd = std::max(0.05f, cursorDepth());
-                center = modelInv.map(screenToWorld(p, cd, sz, m_camDist));
-            }
-            const float depth = std::max(0.05f, m_camDist - model.map(center).z());
-            const float R = ringPx * worldPerPx(depth, sz.height());
-            float centerM[3] = { center.x(), center.y(), center.z() };
-            // Axis INTO the scene (opposite the camera-facing plane normal N).
-            float axis[3] = { -N.x(), -N.y(), -N.z() };
-            m_renderer->eraseStamp(centerM, R, axis, m_eraseDepth * R, m_eraseStrength);
-            markProjectDirty();
-        };
-        if (steps <= 0) {
-            stampAt(devicePx);
-        } else {
-            for (int i = 1; i <= steps; ++i) {
-                const float f = static_cast<float>(i) / static_cast<float>(steps);
-                stampAt(m_lastSplatPx + d * f);
-            }
-        }
-        m_lastSplatPx = devicePx;
+    } else if (m_modifierStroke && m_renderer) {
+        // Two-phase modifier drag: only paint the region on the Canvas
+        // (blue fill + outline). The single application happens on release.
+        paintTo(event->position());
         requestRepaint();
     } else if (m_drawing) {
         if (m_glueMode) {
@@ -5378,28 +5324,15 @@ void TriangleWindow::mouseReleaseEvent(QMouseEvent *event)
             requestRepaint();
             return;
         }
-        if (m_flattenStroke) {
-            m_flattenStroke = false;
+        if (m_modifierStroke) {
+            // Two-phase modifier release: queue the painted region for ONE
+            // deferred commit on the next frame (same dispatch as Glue). The
+            // commit marks the project dirty itself when anything was affected;
+            // Erase compaction (eraseFinish) runs inside that commit.
+            m_modifierStroke = false;
             m_haveLast = false;
-            requestRepaint();
-            m_draggingCursor = false;
-            return;
-        }
-        if (m_smoothStroke) {
-            m_smoothStroke = false;
-            m_haveLast = false;
-            requestRepaint();
-            m_draggingCursor = false;
-            return;
-        }
-        if (m_eraseStroke) {
-            m_eraseStroke = false;
-            m_haveLast = false;
-            // Eraser compaction + full mirror re-upload are CPU work; do them now
-            // (the release is not deferred) and repaint so the re-upload frame runs.
             if (m_renderer)
-                m_renderer->eraseFinish();
-            markProjectDirty();
+                m_renderer->commitModifierStrokeRequest();
             requestRepaint();
             m_draggingCursor = false;
             return;

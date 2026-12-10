@@ -1,6 +1,7 @@
 // Smooth gate (plan "Smooth v2: unify surface"). Standalone: no Qt, no
-// Vulkan. Validates the Qt-free helpers in src/splat_smooth.hpp used by
-// PlaneRenderer::smoothStamp on the immutable per-stamp snapshot:
+// Vulkan. Validates the Qt-free helpers in src/splat_smooth.hpp used by the
+// two-phase Smooth commit (PlaneRenderer::commitModifierStroke) on the
+// immutable per-stroke snapshot (one Jacobi step per stroke now):
 //   * a single move pass (local mean-plane projection + tangential relax) unifies
 //     a two-layer noisy sheet into one surface WITHOUT collapsing the centroid or
 //     the lateral extent (no more "pill" / edge shrink), and never changes count;
@@ -29,8 +30,8 @@ static int g_fail = 0;
         }                                                                                          \
     } while (0)
 
-// One move pass over all packed positions, mirroring PlaneRenderer::smoothStamp
-// passo 1 (whole cloud in range: strength = falloff = 1, no step clamp):
+// One move pass over all packed positions, mirroring the Smooth commit's
+// move pass (whole cloud in range: strength = falloff = 1, no step clamp):
 //   (c, n, nn) = grid.plane(pos);   d = c - pos;
 //   move = n*dot(d,n) + (d - n*dot(d,n))*kT;   out = pos + move.
 // Deterministic (fixed grid build + lookup order).

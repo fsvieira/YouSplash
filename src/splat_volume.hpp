@@ -124,6 +124,37 @@ public:
         }
     }
 
+    // Iterate EVERY stored splat (all buckets) and mutate in place the ones
+    // `mutate` selects. `mutate` is called as mutate(key, index, sp) with the
+    // splat's EMISSION bucket key and its index inside that bucket, and must
+    // return true when it actually changed the splat. Only buckets containing
+    // a real change are flagged dirty — always under the ORIGINAL emission
+    // key, never a key recomputed from the (possibly moved) position, so the
+    // bucket[i] <-> localIndex[emissionKey][i] composite pairing is preserved
+    // even when a mutation moves a splat into a neighbouring cell. Returns
+    // the number of splats changed. `mutate` must not emit or remove splats
+    // (that would invalidate the iteration); no re-bucketing is performed.
+    // This is the region-selection counterpart of modifyInRadius (ball-only):
+    // the two-phase modifier commit (src/splat_modifier.hpp) selects by
+    // screen projection + front-relative depth, which a ball cannot express.
+    template <typename Fn>
+    int modifyAll(Fn &&mutate) {
+        int changed = 0;
+        for (auto &kv : m_buckets) {
+            bool cellDirty = false;
+            std::vector<Splat> &bucket = kv.second;
+            for (size_t i = 0; i < bucket.size(); ++i) {
+                if (mutate(kv.first, i, bucket[i])) {
+                    cellDirty = true;
+                    ++changed;
+                }
+            }
+            if (cellDirty)
+                m_dirty.insert(kv.first);
+        }
+        return changed;
+    }
+
     // Physically remove every stored splat whose opacity is <= `opacityEps`
     // (used by the Eraser compaction on mouse-up). Empty buckets are dropped,
     // touched cells are marked dirty, m_count is updated and the AABB is

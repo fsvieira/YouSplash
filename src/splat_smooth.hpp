@@ -4,9 +4,9 @@
 // snapshot of splat positions, used to (1) estimate the local mean plane of a
 // splat's neighbourhood (position PCA) and (2) generate deterministic fill
 // candidates where the local density is below a target. The snapshot is taken
-// once per stamp (PlaneRenderer::smoothStamp), so nothing here feeds back into
-// the same pass; repeated stamps/passes evolve the cloud, a single stamp never
-// does. Only `pos` is queried; nothing is mutated.
+// once per stroke (PlaneRenderer::commitModifierStroke), so nothing here feeds
+// back into the same pass; repeated strokes evolve the cloud, a single stroke
+// never does. Only `pos` is queried; nothing is mutated.
 //
 //   * NeighborGrid::plane()      -> unweighted centroid + smallest-eigenvalue
 //                                   normal (the mean-plane normal) of the points
@@ -15,7 +15,7 @@
 //   * densify()                  -> deterministic tangential candidates in the
 //                                   local plane of each source below the target.
 //
-// The same splat_config.hpp tunables are shared with PlaneRenderer::smoothStamp
+// The same splat_config.hpp tunables are shared with the Smooth commit
 // (kSmoothTangential, kSmoothTargetNeighborsMax, kSmoothEmitPerSplat,
 // kSmoothEmitRadiusScale) so the runtime and the gate cannot drift.
 //

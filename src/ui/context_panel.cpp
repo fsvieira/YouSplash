@@ -302,7 +302,7 @@ ContextPanel::ContextPanel(QWidget *parent)
     m_flattenStrengthSlider->setRange(0, 100);
     m_flattenStrengthSlider->setValue(50);
     m_flattenStrengthSlider->setToolTip(tr(
-        "Flatten strength: fraction of distance to plane applied per step."));
+        "Flatten strength: fraction of distance to plane applied per stroke."));
     connect(m_flattenStrengthSlider, &QSlider::valueChanged, this, [this](int v) {
         emit flattenStrengthChanged(v / 100.0f); // 0..100 -> 0..1
     });
@@ -310,9 +310,9 @@ ContextPanel::ContextPanel(QWidget *parent)
 
     auto *flattenHint = new QLabel(
         tr(
-            "Moves the centers of existing splats toward a local reference plane "
-            "(PCA frozen at stroke start). Does not create splats or change "
-            "color/scale/rotation."),
+            "Paint a region, then release: moves the centers of the front-layer "
+            "splats inside it toward one plane per stroke (PCA of the affected "
+            "splats), once. Does not create splats or change color/scale/rotation."),
         flattenPage);
     flattenHint->setWordWrap(true);
     flattenLayout->addWidget(flattenHint);
@@ -339,7 +339,7 @@ ContextPanel::ContextPanel(QWidget *parent)
     m_smoothStrengthSlider->setRange(0, 100);
     m_smoothStrengthSlider->setValue(50);
     m_smoothStrengthSlider->setToolTip(tr(
-        "Smooth strength: fraction of the step toward the local plane."));
+        "Smooth strength: fraction of the step toward the local plane, applied once per stroke."));
     connect(m_smoothStrengthSlider, &QSlider::valueChanged, this, [this](int v) {
         emit smoothStrengthChanged(v / 100.0f); // 0..100 -> 0..1
     });
@@ -358,9 +358,10 @@ ContextPanel::ContextPanel(QWidget *parent)
 
     auto *smoothHint = new QLabel(
         tr(
-            "Unify the surface: pulls the centers of existing splats toward the local plane "
-            "of neighbours (reduces layers/noise) with a gentle tangential relaxation. "
-            "Does not remove or merge splats; Fill > 0 adds splats in sparse areas."),
+            "Paint a region, then release: pulls the centers of the front-layer "
+            "splats inside it toward the local plane of neighbours (reduces "
+            "layers/noise) with a gentle tangential relaxation, in one snapshot "
+            "step. Does not remove or merge splats; Fill > 0 adds splats in sparse areas."),
         smoothPage);
     smoothHint->setWordWrap(true);
     smoothLayout->addWidget(smoothHint);
@@ -387,7 +388,7 @@ ContextPanel::ContextPanel(QWidget *parent)
     m_eraseStrengthSlider->setRange(0, 100);
     m_eraseStrengthSlider->setValue(100);
     m_eraseStrengthSlider->setToolTip(tr(
-        "Eraser strength: opacity removed per pass at the brush center."));
+        "Eraser strength: opacity removed per stroke (scaled by the region feather)."));
     connect(m_eraseStrengthSlider, &QSlider::valueChanged, this, [this](int v) {
         emit eraseStrengthChanged(v / 100.0f); // 0..100 -> 0..1
     });
@@ -406,8 +407,9 @@ ContextPanel::ContextPanel(QWidget *parent)
 
     auto *eraseHint = new QLabel(
         tr(
-            "Eraser: reduces the opacity of visible splats within a shell along the view "
-            "(disk x depth). On release, nearly invisible splats are removed and the scene shrinks."),
+            "Paint a region, then release: carves that far behind the visible front "
+            "(Depth), reducing opacity once per stroke. Nearly invisible splats are "
+            "removed and the scene shrinks; repeat the stroke to carve deeper."),
         erasePage);
     eraseHint->setWordWrap(true);
     eraseLayout->addWidget(eraseHint);
@@ -667,10 +669,10 @@ void ContextPanel::retranslateUi()
     m_splatHintLabel->adjustSize();
 
     // Flatten / Smooth / Erase slider tooltips.
-    m_flattenStrengthSlider->setToolTip(tr("Flatten strength: fraction of distance to plane applied per step."));
-    m_smoothStrengthSlider->setToolTip(tr("Smooth strength: fraction of the step toward the local plane."));
+    m_flattenStrengthSlider->setToolTip(tr("Flatten strength: fraction of distance to plane applied per stroke."));
+    m_smoothStrengthSlider->setToolTip(tr("Smooth strength: fraction of the step toward the local plane, applied once per stroke."));
     m_smoothFillSlider->setToolTip(tr("Fill: creates new splats where local density is low (0 = off)."));
-    m_eraseStrengthSlider->setToolTip(tr("Eraser strength: opacity removed per pass at the brush center."));
+    m_eraseStrengthSlider->setToolTip(tr("Eraser strength: opacity removed per stroke (scaled by the region feather)."));
     m_eraseDepthSlider->setToolTip(tr("Eraser depth along the view (0 = surface only; 100 = up to ~R inward)."));
 
     // Render mode button tooltips.
