@@ -1,14 +1,14 @@
-easy3D
+YouSplash
 Copyright (c) 2026 Filipe Vieira
 Licensed under the MIT License — see LICENSE.
 The icons in assets/icons/ are dedicated to the public domain under
 CC0-1.0 — see assets/icons/LICENSE. No attribution is required for them.
 
 This program uses the Qt 6 library under the GNU Lesser General Public
-License, version 3 (LGPLv3). Qt is not part of easy3D; it is linked
+License, version 3 (LGPLv3). Qt is not part of YouSplash; it is linked
 dynamically (on Windows it ships as separate, replaceable DLL files next to
-easy3d.exe) so that you may replace it with a modified build of Qt and
-relink easy3D against it, and may reverse-engineer easy3D to the extent
+yousplash.exe) so that you may replace it with a modified build of Qt and
+relink YouSplash against it, and may reverse-engineer YouSplash to the extent
 needed to debug such a replacement, under LGPLv3 §4.
 
 Prominent notices and license texts:
@@ -22,6 +22,6 @@ Prominent notices and license texts:
 Qt is a trademark of The Qt Company Ltd. This notice does not imply any
 endorsement by The Qt Company.
 
-easy3D's own code (MIT) is separate from Qt (LGPLv3): the LGPLv3 governs Qt,
-not easy3D, and no terms in this package restrict modifying or relinking the
+YouSplash's own code (MIT) is separate from Qt (LGPLv3): the LGPLv3 governs Qt,
+not YouSplash, and no terms in this package restrict modifying or relinking the
 Qt library.

@@ -67,7 +67,7 @@ QJsonArray floatArray3(float a, float b, float c)
     return QJsonArray{double(a), double(b), double(c)};
 }
 
-// Build the metadata JSON stored (opaque to the codec) in a `.easy3d` file.
+// Build the metadata JSON stored (opaque to the codec) in a `.yousplash` file.
 QByteArray buildProjectMetadataJson(const TriangleWindow &window, const ProjectData &data)
 {
     QJsonObject root;
@@ -359,7 +359,7 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
 
-#ifdef EASY3D_PORTABLE
+#ifdef YOUSPLASH_PORTABLE
     // Portable build: resolve the relative shader dir next to the executable,
     // regardless of the working directory the app was launched from.
     QDir::setCurrent(QCoreApplication::applicationDirPath());
@@ -367,7 +367,7 @@ int main(int argc, char *argv[])
 
     QVulkanInstance inst;
     inst.setApiVersion(QVersionNumber(1, 0, 0));
-#ifndef EASY3D_PORTABLE
+#ifndef YOUSPLASH_PORTABLE
     // The validation layer is a developer aid; a portable build must not require
     // it to be installed on the target machine.
     inst.setLayers(QByteArrayList() << "VK_LAYER_KHRONOS_validation");
@@ -498,18 +498,18 @@ int main(int argc, char *argv[])
         applyLanguage(QString());
     });
     QObject::connect(ptAction, &QAction::triggered, [&]() {
-        applyLanguage(QStringLiteral(":/easy3d_pt.qm"));
+        applyLanguage(QStringLiteral(":/yousplash_pt.qm"));
     });
 
-    // --- Project files (.easy3d): Save / Save As / Open / New ----------------
+    // --- Project files (.yousplash): Save / Save As / Open / New ----------------
     const auto projectFilter =
-        QCoreApplication::tr("easy3d project (*.easy3d);;All files (*)");
+        QCoreApplication::tr("YouSplash project (*.yousplash);;All files (*)");
     auto updateProjectTitle = [&mainWindow, window]() {
         const QString path = window->projectPath();
         const QString name = path.isEmpty() ? QCoreApplication::tr("Untitled")
                                             : QFileInfo(path).fileName();
         mainWindow.setWindowTitle(
-            QCoreApplication::tr("easy3d — %1%2").arg(name, window->projectDirty() ? QStringLiteral("*") : QString()));
+            QCoreApplication::tr("YouSplash — %1%2").arg(name, window->projectDirty() ? QStringLiteral("*") : QString()));
     };
     QObject::connect(window, &TriangleWindow::projectStateChanged, &mainWindow,
                      [&updateProjectTitle](const QString &, bool) { updateProjectTitle(); });
@@ -526,11 +526,11 @@ int main(int argc, char *argv[])
         [&mainWindow, &defaultDialogDir, &projectFilter]() -> QString {
         QString chosen = QFileDialog::getSaveFileName(
             &mainWindow, QCoreApplication::tr("Save project"),
-            QDir(defaultDialogDir()).filePath(QStringLiteral("Untitled.easy3d")), projectFilter);
+            QDir(defaultDialogDir()).filePath(QStringLiteral("Untitled.yousplash")), projectFilter);
         if (chosen.isEmpty())
             return chosen;
-        if (!chosen.toLower().endsWith(QStringLiteral(".easy3d")))
-            chosen += QStringLiteral(".easy3d");
+        if (!chosen.toLower().endsWith(QStringLiteral(".yousplash")))
+            chosen += QStringLiteral(".yousplash");
         return chosen;
     };
 
@@ -784,7 +784,7 @@ int main(int argc, char *argv[])
                                 "This project has an unsupported file format version.");
                             break;
                         case ProjectError::BadMagic:
-                            errorText = QCoreApplication::tr("This file is not an easy3d project.");
+                            errorText = QCoreApplication::tr("This file is not a YouSplash project.");
                             break;
                         case ProjectError::BadHeaderCrc:
                         case ProjectError::BadSectionCrc:

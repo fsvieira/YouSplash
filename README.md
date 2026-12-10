@@ -1,8 +1,8 @@
-# easy3D
+# YouSplash
 
 Paint in 3D with a screen-space brush: every dab you lay down becomes a
 persistent cloud of 3D Gaussian splats that you can orbit around, layer,
-save, and export. easy3D is a small C++20 + Qt 6 + Vulkan painting toy
+save, and export. YouSplash is a small C++20 + Qt 6 + Vulkan painting toy
 (currently v0.1.0) aimed at artists and prototypers experimenting with
 3D Gaussian splat painting — no mesh modeling, no scene graph, just paint
 that lives in 3D.
@@ -16,11 +16,11 @@ that lives in 3D.
   paint without adding or removing splats unintentionally.
 - **Layers** — keep independent paint layers (add, hide, reorder, rename);
   only the active layer receives new strokes.
-- **`.easy3d` projects** — save and reopen everything: layers, splats,
+- **`.yousplash` projects** — save and reopen everything: layers, splats,
   camera, and tool settings (**Ctrl+O / Ctrl+S / Ctrl+Shift+S**).
 - **PLY export** — export the visible layers as a standard binary 3DGS PLY
   for external Gaussian-splat viewers.
-- **Portable Windows build** — a self-contained folder with `easy3d.exe`,
+- **Portable Windows build** — a self-contained folder with `yousplash.exe`,
   the Qt runtime and pre-compiled shaders (see below).
 
 ## Build & run
@@ -47,14 +47,14 @@ sudo apt install qt6-base-dev qt6-svg-dev qttools6-dev-tools libvulkan-dev glsla
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
-./build/easy3d
+./build/yousplash
 ```
 
 Requires a running X11/Wayland session and a Vulkan ICD.
 
 ### Windows (portable, cross-compiled from Linux)
 
-Produces `dist/easy3d-win64/` with `easy3d.exe`, the Qt6 runtime, the
+Produces `dist/yousplash-win64/` with `yousplash.exe`, the Qt6 runtime, the
 pre-compiled shaders, and the licence texts (`licenses/`, `NOTICE`). Needs
 `podman` (or `docker`) and `glslangValidator` on the host:
 
@@ -63,7 +63,7 @@ sudo apt install glslang-tools
 ./cross/build.sh
 ```
 
-Ship the whole `dist/easy3d-win64/` folder to Windows and run `easy3d.exe`.
+Ship the whole `dist/yousplash-win64/` folder to Windows and run `yousplash.exe`.
 `vulkan-1.dll` is not bundled — it comes with the GPU driver on any
 Vulkan-capable machine. See `cross/README.md` for details.
 
@@ -87,7 +87,7 @@ Português** (labels below are the Portuguese ones).
   a hidden layer auto-shows it. **Ficheiro → Novo projecto** (**Ctrl+N**)
   resets to a single layer.
 - **Ficheiro → Abrir… / Guardar / Guardar como…** — open, save, and save-as a
-  `.easy3d` project with all layers, splats, camera/cursor, and
+  `.yousplash` project with all layers, splats, camera/cursor, and
   tool/brush/render settings. The window title shows `*` while there are
   unsaved changes; opening another project, starting a new one, or closing
   the window with unsaved changes prompts to save first (a failed load
@@ -141,7 +141,7 @@ See `ARCH.md` §9 for what each one validates.
 ## Documentation
 
 - [`ARCH.md`](ARCH.md) — technical details: rendering pipeline, data model,
-  `.easy3d` file format, and PLY export.
+  `.yousplash` file format, and PLY export.
 - [`cross/README.md`](cross/README.md) — the Windows portable build.
 
 ## Known limits
@@ -153,7 +153,7 @@ See `ARCH.md` §10 for the full list.
 ## License
 
 MIT — see [`LICENSE`](LICENSE); the icons in `assets/icons/` are **CC0-1.0**
-(public domain, see [`assets/icons/LICENSE`](assets/icons/LICENSE)). easy3D
+(public domain, see [`assets/icons/LICENSE`](assets/icons/LICENSE)). YouSplash
 uses **Qt 6 under the LGPLv3**
 (dynamically linked; on Windows the Qt DLLs ship as separate files so they
 can be replaced/relinked). See [`THIRD-PARTY.md`](THIRD-PARTY.md) for the

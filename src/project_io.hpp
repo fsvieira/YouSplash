@@ -8,13 +8,13 @@
 #include <string>
 #include <vector>
 
-// Project persistence codec for `.easy3d` files (format v2). Qt-free and
+// Project persistence codec for `.yousplash` files (format v2). Qt-free and
 // Vulkan-free so tests/project_gate.cpp can validate the round-trip without
 // the app. All integers/floats are written little-endian field by field
 // (never struct dumps) for Linux/Windows portability.
 //
 // Layout (see ARCH.md "Project files"):
-//   header: magic "E3DPROJ\0", formatVersion u32, flags u32, headerSize u32,
+//   header: magic "YOUPROJ\0", formatVersion u32, flags u32, headerSize u32,
 //           sectionCount u32, headerCrc32 u32 (over the preceding 24 bytes)
 //   sections, each: id u32, payloadLen u64, crc32 u32, payload bytes
 //     1 = metadata: layerCount u32, activeLayer u32, nextLayerId u32,

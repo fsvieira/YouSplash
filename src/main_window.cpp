@@ -545,7 +545,7 @@ static void imageBarrier(VkCommandBuffer cb, QVulkanDeviceFunctions *f, VkImage 
 void PlaneRenderer::initSplatResources()
 {
     VkDevice dev = m_window->device();
-    const QString shaderDir = QString::fromLatin1(EASY3D_SHADER_DIR);
+    const QString shaderDir = QString::fromLatin1(YOUSPLASH_SHADER_DIR);
 
     // Persistent device-local splat buffer (sizeof(Splat) * kMaxSplats).
     const VkDeviceSize splatBytes = VkDeviceSize(splatcfg::kMaxSplats) * sizeof(Splat);
@@ -1395,7 +1395,7 @@ void PlaneRenderer::initResources()
     m_updateDesc = reinterpret_cast<PFN_vkUpdateDescriptorSets>(
         m_window->vulkanInstance()->functions()->vkGetDeviceProcAddr(dev, "vkUpdateDescriptorSets"));
 
-    const QString shaderDir = QString::fromLatin1(EASY3D_SHADER_DIR);
+    const QString shaderDir = QString::fromLatin1(YOUSPLASH_SHADER_DIR);
 
     VkPipelineCacheCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
@@ -3018,9 +3018,9 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         seeds.push_back(sd);
     }
     // --- Debug logging (opt-in; one block per commit, never per mouse-move) ---
-    E3D_LOG("glue/front", "samples=%zu front(sdf=%d splat=%d) void=%d frontPts=%zu brushTolPx=%.1f",
+    YS_LOG("glue/front", "samples=%zu front(sdf=%d splat=%d) void=%d frontPts=%zu brushTolPx=%.1f",
             pts.size(), nSdfFront, nSplatFront, nVoid, projSplats.size(), brushTolPx);
-    E3D_LOG("glue/field",
+    YS_LOG("glue/field",
             "grid=%d sigma=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f irls=%d iters=%d ms=%.1f",
             splatglue::kGlueFieldGrid, fieldSigma, priorD, field.min(), field.max(), field.mean(),
             splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs);
@@ -3040,17 +3040,17 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
                     off += std::snprintf(pos + off, sizeof(pos) - size_t(off), " (%d,%d)", i, j);
                 ++shown;
             }
-        E3D_LOG("glue/break", "rejected=%d/%zu thr=%.5f pos%s", field.rejected(), projSplats.size(),
+        YS_LOG("glue/break", "rejected=%d/%zu thr=%.5f pos%s", field.rejected(), projSplats.size(),
                 thr, shown ? pos : "");
     }
-    E3D_LOG("glue/commit",
+    YS_LOG("glue/commit",
             "samples=%zu areaPx=%d contacts=%zu N=%d Dcam=%.5f brushTolPx=%.1f ms=%.1f", pts.size(),
             areaPx, projSplats.size(), N, priorD, brushTolPx, fieldMs);
     // glue/dump: the whole field as CSV (x,y,F,D) for offline inspection.
     if (dbg::enabled("glue/dump")) {
-        const char *csvFile = std::getenv("EASY3D_GLUE_DUMP");
+        const char *csvFile = std::getenv("YOUSPLASH_GLUE_DUMP");
         if (!csvFile || !*csvFile)
-            csvFile = "easy3d_glue_field.csv";
+            csvFile = "yousplash_glue_field.csv";
         FILE *fp = std::fopen(csvFile, "w");
         if (fp) {
             std::fprintf(fp, "x,y,F,D\n");
@@ -3067,7 +3067,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
                 }
             }
             std::fclose(fp);
-            E3D_LOG("glue/dump", "wrote %s", csvFile);
+            YS_LOG("glue/dump", "wrote %s", csvFile);
         }
     }
     if (seeds.empty())
@@ -3343,7 +3343,7 @@ void PlaneRenderer::updateGlueHover(const QPointF &cursorDevicePx)
 
     // glue/hover: one summary line (opt-in; not the per-step spam the old
     // hover-dbg loop printed on every mouse-move).
-    E3D_LOG("glue/hover", "cand=%d hit=%d bestT=%.4f found=%d", nCand, nHit, bestT, int(found));
+    YS_LOG("glue/hover", "cand=%d hit=%d bestT=%.4f found=%d", nCand, nHit, bestT, int(found));
 
     if (!found) {
         m_glueHoverValid = false;
@@ -3481,7 +3481,7 @@ void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int 
         }
     }
 
-    E3D_LOG("glue/mass",
+    YS_LOG("glue/mass",
             "stroke=%d base=%zu near=%zu contacts=%zu plane=%d planeD=%.4f cameraPlaneD=%.4f "
             "brushR=%.4f Q0m=(%.4f,%.4f,%.4f)",
             int(m_glueStroke), m_glueBase.size(), near.size(), contacts.size(), int(planeValid),

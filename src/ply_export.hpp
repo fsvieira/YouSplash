@@ -46,7 +46,7 @@
 // Orientation — Rz(180 deg), always applied (no option): SuperSplat
 // expects the standard 3DGS PLY convention (-Y up) and compensates on load
 // with a 180 deg rotation about Z (diag(-1,-1,1)) to match PlayCanvas's
-// +Y-up convention. easy3D model space is +Y up, so exporting verbatim
+// +Y-up convention. YouSplash model space is +Y up, so exporting verbatim
 // made SuperSplat rotate the scene 180 deg in-plane (upside down and
 // left-right flipped). Pre-rotating by Rz(180 deg) exactly cancels that
 // load rotation; it is a proper rotation (det +1), unlike flipping only
@@ -70,11 +70,11 @@
 //                 near-zero quat becomes the rotated identity (still qz180),
 //                 not the unrotated identity.
 //
-// Baked shading (only if PlyExportOptions::bakeShading): easy3D has no
+// Baked shading (only if PlyExportOptions::bakeShading): YouSplash has no
 // shadow map/toggle; its apparent shadows are per-pixel diffuse + baked AO
 // + relief dome + fresnel in shaders/splat.frag, and external splat
 // editors render Gaussians unlit, so the shading is baked into f_dc:
-//   Lc   = normalize(kCanonicalLight)   // easy3D MODEL space, canonical
+//   Lc   = normalize(kCanonicalLight)   // YouSplash MODEL space, canonical
 //                                       // (identity-orbit) light; deliberately
 //                                       // independent of the current orbit
 //   N    = normalize(normal)            // degenerate -> (0,0,1), mirroring
@@ -105,7 +105,7 @@
 // splatcfg::kEdgeSoftMin/Max (the emission-time falloff range).
 //
 // Accepted losses: relief dome, fresnel, cast shadows (never existed in
-// easy3D), and `falloff`/`ao`/`relief` as PLY properties (not written).
+// YouSplash), and `falloff`/`ao`/`relief` as PLY properties (not written).
 
 namespace plyexport {
 
@@ -120,7 +120,7 @@ inline constexpr double kVectorEps = 1e-12;
 // Number of float32 properties per vertex.
 inline constexpr size_t kVertexFloats = 17;
 
-// Canonical light direction in easy3D MODEL space (unnormalized), mirroring
+// Canonical light direction in YouSplash MODEL space (unnormalized), mirroring
 // the world light (0.4, 0.5, 0.8) in src/main_window.cpp:1243 read at the
 // identity orbit. Deliberately independent of the current orbit so an
 // export is deterministic; bakedRgb() normalizes it.

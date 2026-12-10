@@ -31,7 +31,7 @@ enum class RenderMode { Splat, MatCapColor, MatCapNoColor, Unlit };
 // the screen-space gizmo geometry helpers stay well-formed).
 enum class GizmoMode { Move, Rotate, Scale };
 
-// App-owned project settings serialized as the metadata JSON in a `.easy3d`
+// App-owned project settings serialized as the metadata JSON in a `.yousplash`
 // file (see src/project_io.hpp). Plain values so the JSON (de)serialization in
 // main.cpp, TriangleWindow::applyProjectData and ContextPanel::applySettings
 // share one definition. `quat` is (scalar, x, y, z) matching QQuaternion
@@ -171,7 +171,7 @@ public:
     uint32_t splatSeed() const { return m_splatSeed; }
     void setSplatSeed(uint32_t s) { m_splatSeed = s; }
 
-    // --- Project snapshot/restore (.easy3d) ----------------------------------
+    // --- Project snapshot/restore (.yousplash) ----------------------------------
     const SplatLayers &layers() const { return m_layers; }
     // Collect layers/splats/oracles into ProjectData (splatSeed included;
     // metadata JSON stays the app layer's job in main.cpp).
@@ -565,7 +565,7 @@ public:
     void setCursorModel(const QVector3D &c);
     void setSphereVisible(bool v);
 
-    // --- Project file state (.easy3d dirty/path tracking) -------------------
+    // --- Project file state (.yousplash dirty/path tracking) -------------------
     bool projectDirty() const { return m_projectDirty; }
     QString projectPath() const { return m_projectPath; }
     // Mark unsaved changes (coarse: also when a value is unchanged). No-op

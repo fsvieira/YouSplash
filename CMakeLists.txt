@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 # SPDX-License-Identifier: MIT (own code; Qt under LGPLv3 — see THIRD-PARTY.md)
-project(easy3d VERSION 0.1.0 LANGUAGES CXX)
+project(yousplash VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,7 +11,7 @@ set(CMAKE_AUTORCC ON)
 # Portable (Windows) build: shaders are pre-compiled to SPIR-V by the host and
 # shipped next to the executable, so the build must not try to run a native
 # glslangValidator under the cross toolchain.
-option(EASY3D_PORTABLE "Portable build: use prebuilt shaders, no validation layer" OFF)
+option(YOUSPLASH_PORTABLE "Portable build: use prebuilt shaders, no validation layer" OFF)
 
 find_package(Qt6 REQUIRED COMPONENTS Gui Widgets Svg)
 find_program(Qt6_LRELEASE_EXECUTABLE NAMES lrelease)
@@ -21,7 +21,7 @@ endif()
 find_package(Vulkan REQUIRED)
 find_package(Threads REQUIRED)
 
-if(NOT EASY3D_PORTABLE)
+if(NOT YOUSPLASH_PORTABLE)
     find_program(GLSLANG_EXECUTABLE NAMES glslangValidator)
     if(NOT GLSLANG_EXECUTABLE)
         message(FATAL_ERROR "glslangValidator not found. Install glslang-tools (e.g. 'sudo apt install glslang-tools').")
@@ -34,7 +34,7 @@ set(SHADER_BINARY_DIR ${CMAKE_BINARY_DIR}/shaders)
 # Single source of truth: one entry per shader (name, stage, source file).
 # SHADER_SOURCES and SHADER_SPV are generated from it via foreach, and the
 # add_custom_command COMMAND is built from the same list.
-set(EASY3D_SHADERS
+set(YOUSPLASH_SHADERS
     "tex;vert;${SHADER_SOURCE_DIR}/tex.vert"
     "tex;frag;${SHADER_SOURCE_DIR}/tex.frag"
     "overlay;vert;${SHADER_SOURCE_DIR}/overlay.vert"
@@ -57,7 +57,7 @@ set(SHADER_SOURCES "")
 set(SHADER_SPV "")
 # Shaders are stored as flat name/ext/src triples; processed in groups of 3.
 set(_shader_idx 0)
-foreach(item IN LISTS EASY3D_SHADERS)
+foreach(item IN LISTS YOUSPLASH_SHADERS)
     if(_shader_idx EQUAL 0)
         set(_sname "${item}")
     elseif(_shader_idx EQUAL 1)
@@ -66,7 +66,7 @@ foreach(item IN LISTS EASY3D_SHADERS)
         set(_ssrc "${item}")
         list(APPEND SHADER_SOURCES "${_ssrc}")
         list(APPEND SHADER_SPV "${SHADER_BINARY_DIR}/${_sname}.${_sext}.spv")
-        if(NOT EASY3D_PORTABLE)
+        if(NOT YOUSPLASH_PORTABLE)
             set(_out "${SHADER_BINARY_DIR}/${_sname}.${_sext}.spv")
             add_custom_command(
                 OUTPUT "${_out}"
@@ -84,9 +84,9 @@ foreach(item IN LISTS EASY3D_SHADERS)
 endforeach()
 
 # Translations: compile .ts into .qm with lrelease, then embed via qrc.
-set(EASY3D_TS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/translations/easy3d_pt.ts")
-set(EASY3D_QM_FILES "")
-foreach(ts_file ${EASY3D_TS_FILES})
+set(YOUSPLASH_TS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/translations/yousplash_pt.ts")
+set(YOUSPLASH_QM_FILES "")
+foreach(ts_file ${YOUSPLASH_TS_FILES})
     get_filename_component(ts_name ${ts_file} NAME)
     string(REPLACE ".ts" ".qm" qm_name ${ts_name})
     set(qm_file "${CMAKE_CURRENT_SOURCE_DIR}/src/translations/${qm_name}")
@@ -96,11 +96,11 @@ foreach(ts_file ${EASY3D_TS_FILES})
         DEPENDS "${ts_file}"
         COMMENT "Releasing translations ${ts_name}"
         VERBATIM)
-    list(APPEND EASY3D_QM_FILES "${qm_file}")
+    list(APPEND YOUSPLASH_QM_FILES "${qm_file}")
 endforeach()
-add_custom_target(easy3d_translations ALL DEPENDS ${EASY3D_QM_FILES})
+add_custom_target(yousplash_translations ALL DEPENDS ${YOUSPLASH_QM_FILES})
 
-add_executable(easy3d
+add_executable(yousplash
     src/main.cpp
     src/main_window.cpp
     src/canvas.cpp
@@ -120,23 +120,23 @@ add_executable(easy3d
     ${SHADER_SPV}
 )
 
-add_dependencies(easy3d easy3d_translations)
+add_dependencies(yousplash yousplash_translations)
 
-target_include_directories(easy3d PRIVATE src)
+target_include_directories(yousplash PRIVATE src)
 
 # Shader directory baked into the binary. Defaults to the build tree; a portable
 # (Windows) build overrides it with a runtime-relative path so the shaders can
 # ship next to the executable.
-if(NOT DEFINED EASY3D_SHADER_DIR_OVERRIDE)
-    set(EASY3D_SHADER_DIR_OVERRIDE "${SHADER_BINARY_DIR}")
+if(NOT DEFINED YOUSPLASH_SHADER_DIR_OVERRIDE)
+    set(YOUSPLASH_SHADER_DIR_OVERRIDE "${SHADER_BINARY_DIR}")
 endif()
-target_compile_definitions(easy3d PRIVATE EASY3D_SHADER_DIR="${EASY3D_SHADER_DIR_OVERRIDE}")
+target_compile_definitions(yousplash PRIVATE YOUSPLASH_SHADER_DIR="${YOUSPLASH_SHADER_DIR_OVERRIDE}")
 
-if(EASY3D_PORTABLE)
-    target_compile_definitions(easy3d PRIVATE EASY3D_PORTABLE)
+if(YOUSPLASH_PORTABLE)
+    target_compile_definitions(yousplash PRIVATE YOUSPLASH_PORTABLE)
 endif()
 
-target_link_libraries(easy3d PRIVATE Qt6::Gui Qt6::Widgets Qt6::Svg Vulkan::Vulkan Threads::Threads)
+target_link_libraries(yousplash PRIVATE Qt6::Gui Qt6::Widgets Qt6::Svg Vulkan::Vulkan Threads::Threads)
 
 # Region-extrude gate: the 1:1 "surface + extrude" Add path (stampRegion). A
 # synthetic full-square mask region must produce a solid slab whose footprint
@@ -240,7 +240,7 @@ add_executable(splat_layers_gate tests/splat_layers_gate.cpp src/splat_layers.cp
 target_include_directories(splat_layers_gate PRIVATE src)
 target_link_libraries(splat_layers_gate PRIVATE Threads::Threads)
 
-# Project gate: the Qt-free `.easy3d` codec (src/project_io) - round-trip of
+# Project gate: the Qt-free `.yousplash` codec (src/project_io) - round-trip of
 # layers/splats/oracle with deterministic bytes, transactional CRC/length/
 # version validation, and the raw restore APIs; no Qt/Vulkan.
 add_executable(project_gate tests/project_gate.cpp src/project_io.cpp src/splat_layers.cpp

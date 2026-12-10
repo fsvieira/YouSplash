@@ -1,5 +1,5 @@
 // Project gate (plan "Save / Load project"). Standalone: no Qt, no Vulkan.
-// Validates the Qt-free `.easy3d` codec (src/project_io) and the raw restore
+// Validates the Qt-free `.yousplash` codec (src/project_io) and the raw restore
 // APIs it builds on:
 //   * round-trip: 3 layers (one hidden, one empty, renamed non-ASCII name,
 //     active = middle), anisotropic + cell-crossing moved splats, oracle

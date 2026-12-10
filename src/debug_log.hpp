@@ -5,17 +5,17 @@
 // spammed the console even when the user only wanted one subsystem. This header
 // centralises the switch:
 //
-//   EASY3D_LOG=glue              -> every tag whose name is "glue" or under it
+//   YOUSPLASH_LOG=glue              -> every tag whose name is "glue" or under it
 //                                   ("glue/commit", "glue/field", ...)
-//   EASY3D_LOG=glue/break        -> only that tag
-//   EASY3D_LOG=*                 -> everything
-//   EASY3D_LOG=glue,light/foo    -> a comma/space separated list
+//   YOUSPLASH_LOG=glue/break        -> only that tag
+//   YOUSPLASH_LOG=*                 -> everything
+//   YOUSPLASH_LOG=glue,light/foo    -> a comma/space separated list
 //
 // Tag matching is PREFIX based on '/' boundaries: "glue" matches "glue/commit"
 // but not "gluey". A tag prints only when dbg::enabled(tag) is true, so disabled
 // tags cost a single getenv-cached comparison. When enabled, a line goes to
-// EASY3D_LOG_FILE (default "easy3d_debug.log", append) and optionally to stderr
-// when EASY3D_LOG_STDERR=1.
+// YOUSPLASH_LOG_FILE (default "yousplash_debug.log", append) and optionally to stderr
+// when YOUSPLASH_LOG_STDERR=1.
 //
 // Qt-free and header-only so any translation unit (including the standalone
 // gates) can include it without linking anything.
@@ -53,24 +53,24 @@ inline bool tagMatch(const char *list, const char *tag) {
     return false;
 }
 
-// Selected tags, read once from EASY3D_LOG. A function-local static keeps the
+// Selected tags, read once from YOUSPLASH_LOG. A function-local static keeps the
 // getenv out of the hot path; the environment is expected to be set before the
 // app starts (it cannot be re-read per call).
 inline const char *selectedList() {
-    static const char *list = std::getenv("EASY3D_LOG");
+    static const char *list = std::getenv("YOUSPLASH_LOG");
     return list;
 }
 
 inline bool enabled(const char *tag) { return tagMatch(selectedList(), tag); }
 
 // Write one line "[timestamp] [tag] message" to the log file (and stderr when
-// EASY3D_LOG_STDERR=1). Compose the message with the E3D_LOG macro so the
+// YOUSPLASH_LOG_STDERR=1). Compose the message with the YS_LOG macro so the
 // formatting only happens when the tag is enabled.
 inline void log(const char *tag, const char *fmt, ...) {
-    const char *file = std::getenv("EASY3D_LOG_FILE");
+    const char *file = std::getenv("YOUSPLASH_LOG_FILE");
     if (!file || !*file)
-        file = "easy3d_debug.log";
-    const bool toErr = std::getenv("EASY3D_LOG_STDERR") != nullptr;
+        file = "yousplash_debug.log";
+    const bool toErr = std::getenv("YOUSPLASH_LOG_STDERR") != nullptr;
 
     char ts[24] = "";
     {
@@ -106,9 +106,9 @@ inline void log(const char *tag, const char *fmt, ...) {
 
 } // namespace dbg
 
-// E3D_LOG("glue/commit", "samples=%zu N=%d", n, N); Only formats/prints when the
+// YS_LOG("glue/commit", "samples=%zu N=%d", n, N); Only formats/prints when the
 // tag is enabled.
-#define E3D_LOG(tag, ...)                                                                          \
+#define YS_LOG(tag, ...)                                                                          \
     do {                                                                                           \
         if (::dbg::enabled(tag))                                                                   \
             ::dbg::log(tag, __VA_ARGS__);                                                          \

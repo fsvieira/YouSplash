@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compile easy3D for Windows (x86_64) from Linux, producing a portable
-# folder (no installer) under dist/easy3d-win64.
+# Cross-compile YouSplash for Windows (x86_64) from Linux, producing a portable
+# folder (no installer) under dist/yousplash-win64.
 #
 # Pipeline:
 #   0. Wipe previous outputs (inside the container, as root, so root-owned
@@ -15,9 +15,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-IMAGE="localhost/easy3d-win-cross:latest"
+IMAGE="localhost/yousplash-win-cross:latest"
 BUILD="$ROOT/build-win"
-DIST="$ROOT/dist/easy3d-win64"
+DIST="$ROOT/dist/yousplash-win64"
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"
 
@@ -47,7 +47,7 @@ trap fix_owner EXIT
 
 if ! podman image exists "$IMAGE"; then
   echo "==> Building cross image $IMAGE (first run, ~2 GB)"
-  podman build -t easy3d-win-cross -f "$HERE/Dockerfile" "$HERE"
+  podman build -t yousplash-win-cross -f "$HERE/Dockerfile" "$HERE"
 fi
 
 echo "==> [0/5] Cleaning previous outputs (container root)"
@@ -60,7 +60,7 @@ for s in "${SHADERS[@]}"; do
   glslangValidator -V "$ROOT/shaders/$s" -o "$BUILD/shaders/$s.spv"
 done
 
-echo "==> [2/5] Building easy3d.exe (container: MinGW + Wine)"
+echo "==> [2/5] Building yousplash.exe (container: MinGW + Wine)"
 podman run --rm \
   -v "$ROOT:/src:rw" \
   -e WINEPREFIX=/tmp/wine-build \
@@ -69,16 +69,16 @@ podman run --rm \
     cd /src
     qt-cmake -S . -B build-win -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
-      -DEASY3D_PORTABLE=ON \
-      -DEASY3D_SHADER_DIR_OVERRIDE="shaders" \
+      -DYOUSPLASH_PORTABLE=ON \
+      -DYOUSPLASH_SHADER_DIR_OVERRIDE="shaders" \
       -DVulkan_INCLUDE_DIR=/opt/vulkan/include \
       -DVulkan_LIBRARY=/opt/vulkan/lib/libvulkan.a
-    cmake --build build-win --target easy3d
+    cmake --build build-win --target yousplash
   '
 
 echo "==> [3/5] windeployqt -> $DIST"
 mkdir -p "$DIST"
-cp "$BUILD/easy3d.exe" "$DIST/easy3d.exe"
+cp "$BUILD/yousplash.exe" "$DIST/yousplash.exe"
 podman run --rm \
   -v "$ROOT:/src:rw" \
   -e WINEPREFIX=/tmp/wine-deploy \
@@ -86,8 +86,8 @@ podman run --rm \
     set -e
     cd /src
     windeployqt --release --no-translations \
-      --dir dist/easy3d-win64 \
-      build-win/easy3d.exe
+      --dir dist/yousplash-win64 \
+      build-win/yousplash.exe
   '
 
 echo "==> [4/5] Bundling shaders"

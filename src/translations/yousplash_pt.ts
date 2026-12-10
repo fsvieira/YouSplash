@@ -32,12 +32,12 @@
         <translation>Guardar projecto</translation>
     </message>
     <message>
-        <source>easy3d project (*.easy3d);;All files (*)</source>
-        <translation>projecto easy3d (*.easy3d);;Todos os ficheiros (*)</translation>
+        <source>YouSplash project (*.yousplash);;All files (*)</source>
+        <translation>projecto YouSplash (*.yousplash);;Todos os ficheiros (*)</translation>
     </message>
     <message>
-        <source>easy3d — %1%2</source>
-        <translation>easy3d — %1%2</translation>
+        <source>YouSplash — %1%2</source>
+        <translation>YouSplash — %1%2</translation>
     </message>
     <message>
         <source>Untitled</source>
@@ -72,8 +72,8 @@
         <translation>Este projecto tem uma versão de formato de ficheiro não suportada.</translation>
     </message>
     <message>
-        <source>This file is not an easy3d project.</source>
-        <translation>Este ficheiro não é um projecto easy3d.</translation>
+        <source>This file is not a YouSplash project.</source>
+        <translation>Este ficheiro não é um projecto YouSplash.</translation>
     </message>
     <message>
         <source>The project file is corrupted (checksum mismatch).</source>

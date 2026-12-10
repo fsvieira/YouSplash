@@ -1,6 +1,6 @@
 # Third-party components
 
-easy3D's own code is MIT-licensed (see `LICENSE`). This file lists the
+YouSplash's own code is MIT-licensed (see `LICENSE`). This file lists the
 third-party components it uses or redistributes, and how each is licensed.
 
 | Component | License | How it is used / redistributed |
@@ -17,28 +17,28 @@ This program uses the Qt 6 library under the GNU Lesser General Public
 License, version 3. The full license texts are vendored in
 [`licenses/LGPL-3.0.txt`](licenses/LGPL-3.0.txt) and
 [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt), and are copied into every
-Windows release folder (`licenses/` next to `easy3d.exe`) by
+Windows release folder (`licenses/` next to `yousplash.exe`) by
 `cross/build.sh`, together with `NOTICE` and `LICENSE`.
 
 - **Exact version shipped (Windows):** Qt **6.12.0**, as pinned by the
   `docker.io/dalogik/qt-docker:qt6.12.0-win64-mingw` base image in
   `cross/Dockerfile`. (Linux builds use the system Qt 6 packages.)
 - **No modifications:** the shipped Qt binaries are unmodified upstream
-  Qt 6.12.0 builds; easy3D applies no patches to Qt.
+  Qt 6.12.0 builds; YouSplash applies no patches to Qt.
 - **Corresponding source offer:** the complete corresponding source of the
   Qt 6.12.0 libraries shipped in a release is the unmodified Qt 6.12.0
   source published by the Qt Project in its official archive for version
   6.12.0 (`https://download.qt.io/archive/qt/6.12/6.12.0/`, see also
-  <https://www.qt.io/download-open-source>). In addition, the easy3D
+  <https://www.qt.io/download-open-source>). In addition, the YouSplash
   maintainer will provide a copy of that exact Qt source on request
-  (open an issue on the repository, stating the easy3D release version);
+  (open an issue on the repository, stating the YouSplash release version);
   this offer is valid for at least three years after the corresponding
   release. Because Qt is linked dynamically and shipped as separate DLLs,
   you may replace the bundled Qt DLLs with a modified build and relink
-  easy3D against it; no part of this package restricts that right, and you
-  may reverse-engineer easy3D as needed to debug the replacement
+  YouSplash against it; no part of this package restricts that right, and you
+  may reverse-engineer YouSplash as needed to debug the replacement
   (LGPLv3 §4). Relinking against a modified Qt requires the Qt headers
-  and import libraries from the offer above, used with easy3D's own
+  and import libraries from the offer above, used with YouSplash's own
   source (MIT) under `cross/build.sh` / `CMakeLists.txt`.
 
 ## Icons audit

@@ -1,4 +1,4 @@
-# AGENTS.md — easy3D
+# AGENTS.md — YouSplash
 
 ## Language rule
 

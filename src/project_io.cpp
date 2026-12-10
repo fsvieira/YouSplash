@@ -9,7 +9,7 @@
 
 namespace {
 
-constexpr char kMagic[8] = {'E', '3', 'D', 'P', 'R', 'O', 'J', '\0'};
+constexpr char kMagic[8] = {'Y', 'O', 'U', 'P', 'R', 'O', 'J', '\0'};
 constexpr uint32_t kHeaderSize = 28; // magic + 5 x u32
 constexpr uint32_t kSectionMetadata = 1;
 constexpr uint32_t kSectionLayer = 2;
@@ -157,7 +157,7 @@ bool splatFinite(const Splat &sp) {
 const char *projectErrorMessage(ProjectError error) {
     switch (error) {
     case ProjectError::None:               return "no error";
-    case ProjectError::BadMagic:           return "not an easy3d project file (bad magic)";
+    case ProjectError::BadMagic:           return "not a YouSplash project file (bad magic)";
     case ProjectError::BadHeaderCrc:       return "corrupt project file (header checksum mismatch)";
     case ProjectError::UnsupportedVersion: return "unsupported project file version";
     case ProjectError::Truncated:          return "project file is truncated";
