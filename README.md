@@ -1,11 +1,20 @@
 # YouSplash
 
-Paint in 3D with a screen-space brush: every dab you lay down becomes a
-persistent cloud of 3D Gaussian splats that you can orbit around, layer,
-save, and export. YouSplash is a small C++20 + Qt 6 + Vulkan painting toy
-(currently v0.1.0) aimed at artists and prototypers experimenting with
-3D Gaussian splat painting — no mesh modeling, no scene graph, just paint
-that lives in 3D.
+YouSplash is an experimental 3D art playground focused on the hands-on
+experience of creating. Paint, sculpt and shape freely, get as messy as
+you want, and enjoy a familiar, tactile creative process inspired by
+traditional painting and sculpting.
+
+There is no mesh to model, no scene to assemble, and no right way to
+begin: just a brush, a space to work in, and material that responds as
+you lay it down. Build up colour stroke by stroke, layer paint over
+paint, push it down, smooth it out, scrape some away and start again.
+Move around your work as it grows, see it take shape from every angle,
+and let happy accidents and mistakes steer the piece somewhere new.
+
+It is made for sketching ideas in volume, playing with colour and
+texture, and rediscovering the pleasure of making something directly
+with your hand — immediate, imperfect and alive.
 
 ## Highlights
 
