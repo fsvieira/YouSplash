@@ -2391,6 +2391,7 @@ void PlaneRenderer::cancelTransientStroke()
     // Glue-stroke base/contact state must never fire into a swapped-in layer.
     m_glueStroke = false;
     m_glueBase.clear();
+    m_glueHitBase.clear();
     m_glueHoverValid = false;
     m_gluePlaneValid = false;
     m_usePlane = false;
@@ -2432,6 +2433,7 @@ bool PlaneRenderer::renameLayer(size_t i, const std::string &name)
     return m_layers.renameLayer(i, name);
 }
 bool PlaneRenderer::setLayerVisible(size_t i, bool visible) { return m_layers.setVisible(i, visible); }
+bool PlaneRenderer::setLayerHit(size_t i, bool hit) { return m_layers.setHit(i, hit); }
 bool PlaneRenderer::setActiveLayer(size_t i) { return m_layers.setActive(i); }
 
 float PlaneRenderer::sceneRadius() const
@@ -2487,42 +2489,58 @@ bool PlaneRenderer::sphereTraceModel(const QVector3D &ro, const QVector3D &rd, f
     // that falls inside any splat's oriented ellipsoid. Used by the SplatGlue
     // hover and the "never behind" front clamp; with an empty cloud it returns
     // false (callers then fall back to the camera-plane prior / field alone).
-    // Contact queries use the ACTIVE layer's volume only (layers are independent;
-    // brushes never glue to a neighbour layer).
-    const SplatVolume &av = m_layers.activeVolume();
-    if (!av.boundsValid() || av.totalSplats() == 0)
-        return false;
-    const float *bmin = av.boundsMin();
-    const float *bmax = av.boundsMax();
-    const QVector3D lo(bmin[0], bmin[1], bmin[2]);
-    const QVector3D hi(bmax[0], bmax[1], bmax[2]);
-    float tN = 0.0f, tF = 0.0f;
-    if (!rayBox(ro, rd, lo, hi, tN, tF))
-        return false;
-    t = std::max(tN, 0.0f);
-
+    // Contact queries trace the effective-hit layers (hit && visible) and keep
+    // the global minimum t; hit layers only decide placement, never emission.
     const float step = std::max(1.0f * splatcfg::kCellSize, 0.005f);
     const float rGather = std::max(1.5f * splatcfg::kCellSize, 0.02f);
-    for (float tt = t; tt <= tF; tt += step) {
-        const QVector3D p = ro + rd * tt;
-        const float pf[3] = { float(p.x()), float(p.y()), float(p.z()) };
-        const std::vector<Splat> cand = m_layers.activeVolume().gatherInRadius(pf, rGather);
-        for (const Splat &sp : cand) {
-            const float sx = sp.scale[0], sy = sp.scale[1], sz = sp.scale[2];
-            if (sx <= 1e-6f || sy <= 1e-6f || sz <= 1e-6f)
-                continue;
-            const QQuaternion q(sp.quat[1], sp.quat[2], sp.quat[3], sp.quat[0]);
-            const QVector3D d = p - QVector3D(sp.pos[0], sp.pos[1], sp.pos[2]);
-            const QVector3D l = q.conjugated().rotatedVector(d);
-            const float e = (l.x() * l.x()) / (sx * sx) + (l.y() * l.y()) / (sy * sy) +
-                            (l.z() * l.z()) / (sz * sz);
-            if (e <= 1.0f) {
-                t = tt;
-                return true;
+    bool found = false;
+    float bestT = 0.0f;
+    for (size_t idx : m_layers.hitLayerIndices()) {
+        const SplatVolume &vol = m_layers.layer(idx).volume;
+        if (!vol.boundsValid() || vol.totalSplats() == 0)
+            continue;
+        const float *bmin = vol.boundsMin();
+        const float *bmax = vol.boundsMax();
+        const QVector3D lo(bmin[0], bmin[1], bmin[2]);
+        const QVector3D hi(bmax[0], bmax[1], bmax[2]);
+        float tN = 0.0f, tF = 0.0f;
+        if (!rayBox(ro, rd, lo, hi, tN, tF))
+            continue;
+        const float tStart = std::max(tN, 0.0f);
+        if (!found)
+            bestT = tStart; // placeholder until the first hit; only read when found
+        for (float tt = tStart; tt <= tF; tt += step) {
+            if (found && tt >= bestT)
+                break; // this volume cannot beat the global front any more
+            const QVector3D p = ro + rd * tt;
+            const float pf[3] = { float(p.x()), float(p.y()), float(p.z()) };
+            const std::vector<Splat> cand = vol.gatherInRadius(pf, rGather);
+            bool hitHere = false;
+            for (const Splat &sp : cand) {
+                const float sx = sp.scale[0], sy = sp.scale[1], sz = sp.scale[2];
+                if (sx <= 1e-6f || sy <= 1e-6f || sz <= 1e-6f)
+                    continue;
+                const QQuaternion q(sp.quat[1], sp.quat[2], sp.quat[3], sp.quat[0]);
+                const QVector3D d = p - QVector3D(sp.pos[0], sp.pos[1], sp.pos[2]);
+                const QVector3D l = q.conjugated().rotatedVector(d);
+                const float e = (l.x() * l.x()) / (sx * sx) + (l.y() * l.y()) / (sy * sy) +
+                                (l.z() * l.z()) / (sz * sz);
+                if (e <= 1.0f) {
+                    if (!found || tt < bestT) {
+                        bestT = tt;
+                        found = true;
+                    }
+                    hitHere = true;
+                    break;
+                }
             }
+            if (hitHere)
+                break; // first hit in this volume is its frontmost (tt ascends)
         }
     }
-    return false;
+    if (found)
+        t = bestT;
+    return found;
 }
 
 // Hover/glue disabled (see plan); kept dormant for a future revision. Without an
@@ -2802,8 +2820,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     vf.fbH = sz.height();
 
     // --- Contacts: SDF surface + pre-stroke splats under the region -----------
-    // Pre-stroke splats under the region (also used for the PCA surface normal).
-    std::vector<Splat> near;
+    // Two gathers with different roles: `hitNear` is the union over the
+    // effective-hit layers and feeds ONLY the projected contacts (placement);
+    // `activeNear` is today's active-only gather and feeds ONLY the PCA
+    // surface normal and the cheap AO neighbour count.
+    std::vector<Splat> activeNear;
+    std::vector<Splat> hitNear;
 
     // Projected contacts, the single contact source for BOTH the per-sample front
     // query ("never behind") and the depth field D(x,y): the SDF grid hits plus
@@ -2853,7 +2875,9 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // as the per-pixel coverage in frontSplatDepth.
     const float brushTolPx = std::max(4.0f, 0.5f * m_brushWidthPx);
 
-    // (b) Pre-stroke splats (m_glueBase) projected into the region (edt <= 0).
+    // (b) Pre-stroke splats projected into the region (edt <= 0): contacts from
+    // the effective-hit union (m_glueHitBase), PCA/AO from the active layer only
+    // (m_glueBase).
     {
         const QPointF cpx(float(bb.x0) + 0.5f * float(bb.width()),
                           float(bb.y0) + 0.5f * float(bb.height()));
@@ -2864,11 +2888,17 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         const float gatherR =
             0.5f * diagPx * wpp + 2.0f * refHalfWidth + 4.0f * splatcfg::kCellSize;
         if (m_glueStroke)
-            near = m_layers.activeVolume().gatherInRadius(cf, gatherR, m_glueBase);
+            activeNear = m_layers.activeVolume().gatherInRadius(cf, gatherR, m_glueBase);
         else
-            near = m_layers.activeVolume().gatherInRadius(cf, gatherR);
-        for (size_t i = 0; i < near.size(); ++i) {
-            const QVector3D sp(near[i].pos[0], near[i].pos[1], near[i].pos[2]);
+            activeNear = m_layers.activeVolume().gatherInRadius(cf, gatherR);
+        if (m_glueStroke)
+            hitNear = m_layers.gatherHitInRadius(cf, gatherR, m_glueHitBase);
+        else {
+            const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> noBases;
+            hitNear = m_layers.gatherHitInRadius(cf, gatherR, noBases);
+        }
+        for (size_t i = 0; i < hitNear.size(); ++i) {
+            const QVector3D sp(hitNear[i].pos[0], hitNear[i].pos[1], hitNear[i].pos[2]);
             const sdf::Vec w =
                 xformPoint(vf.model, sdf::Vec{float(sp.x()), float(sp.y()), float(sp.z())});
             float sx = 0.0f, sy = 0.0f;
@@ -2886,7 +2916,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
             const float depthW = camDist - w.z;
             float rPx = 0.0f;
             if (depthW > 1e-3f) {
-                const float rWorld = std::max(near[i].scale[0], std::max(near[i].scale[1], near[i].scale[2]));
+                const float rWorld = std::max(hitNear[i].scale[0], std::max(hitNear[i].scale[1], hitNear[i].scale[2]));
                 rPx = rWorld * (0.5f * float(sz.height())) / (depthW * vf.tanHalfFov);
             }
             projSplats.push_back(
@@ -3008,7 +3038,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // (PCA mean plane, splatLocalFrame), SOFTLY blended with the view normal by a
     // continuous anisotropy confidence (no hard flip when the cloud is isotropic).
     const float planeNf[3] = { float(nView.x()), float(nView.y()), float(nView.z()) };
-    const SplatFrame frame = splatLocalFrame(near.data(), int(near.size()), planeNf);
+    const SplatFrame frame = splatLocalFrame(activeNear.data(), int(activeNear.size()), planeNf);
     float conf = 0.0f;
     if (frame.scale[2] > 1e-6f) {
         conf = std::max(0.0f,
@@ -3020,7 +3050,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     const float onl = std::sqrt(outN[0] * outN[0] + outN[1] * outN[1] + outN[2] * outN[2]);
     if (onl > 1e-6f) { outN[0] /= onl; outN[1] /= onl; outN[2] /= onl; }
     // (2) Cheap AO from the local neighbour count.
-    const float aoT = float(near.size()) / splatcfg::kAoRefCount;
+    const float aoT = float(activeNear.size()) / splatcfg::kAoRefCount;
     float ao = std::max(splatcfg::kAoMin, 1.0f / (1.0f + aoT));
     ao = 1.0f + (ao - 1.0f) * splatcfg::kAoStrength;
     // Stamp this stroke's footprint slab into the (non-rendered) SDF oracle so the
@@ -3206,6 +3236,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // survive until here so the commit could still read it).
     m_glueStroke = false;
     m_glueBase.clear();
+    m_glueHitBase.clear();
     m_gluePlaneValid = false;
     m_glueHoverValid = false;
     m_pendingKind = PendingKind::None;
@@ -3366,6 +3397,11 @@ void PlaneRenderer::beginSplatGlue()
     // whole stroke, so the mass created mid-stroke never feeds back.
     m_glueStroke = true;
     m_glueBase = m_layers.activeVolume().captureBaseSizes();
+    // Freeze the effective-hit set's pre-stroke bases too (snapshot at press;
+    // mid-stroke toggles do not affect this stroke).
+    m_glueHitBase.clear();
+    for (size_t idx : m_layers.hitLayerIndices())
+        m_glueHitBase.emplace(idx, m_layers.layer(idx).volume.captureBaseSizes());
     // Freeze the hover-computed front-surface plane for the whole stroke.
     if (m_glueHoverValid) {
         m_gluePlaneValid = true;
@@ -3380,6 +3416,7 @@ void PlaneRenderer::endSplatGlue()
 {
     m_glueStroke = false;
     m_glueBase.clear();
+    m_glueHitBase.clear();
     m_gluePlaneValid = false;
     m_glueHoverValid = false;
 }
@@ -3433,10 +3470,11 @@ void PlaneRenderer::updateGlueHover(const QPointF &cursorDevicePx)
     // radius, otherwise the cursor falls between splats and never hits the cloud.
     const float brushTolPx = std::max(4.0f, 0.5f * m_brushWidthPx);
     int nCand = 0, nHit = 0;
+    const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> noBases;
     for (float t = 0.0f; t <= tmax; t += step) {
         const QVector3D pm = ro + rdM * t;
         const float pf[3] = { float(pm.x()), float(pm.y()), float(pm.z()) };
-        const std::vector<Splat> cand = m_layers.activeVolume().gatherInRadius(pf, rGather);
+        const std::vector<Splat> cand = m_layers.gatherHitInRadius(pf, rGather, noBases);
         for (const Splat &sp : cand) {
             ++nCand;
             const QVector3D spm(sp.pos[0], sp.pos[1], sp.pos[2]); // model space
@@ -3550,15 +3588,24 @@ void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int 
     const float planeD = planeValid ? m_gluePlaneD : cameraPlaneD;
     const QVector3D Q0m = P0m + planeN * (planeD - QVector3D::dotProduct(P0m, planeN));
     const float q0f[3] = { float(Q0m.x()), float(Q0m.y()), float(Q0m.z()) };
-    std::vector<Splat> near;
+    // Same split as the glue commit: contacts from the effective-hit union,
+    // PCA/AO from the active layer only.
+    std::vector<Splat> activeNear;
+    std::vector<Splat> hitNear;
     if (m_glueStroke)
-        near = m_layers.activeVolume().gatherInRadius(q0f, brushWorldR, m_glueBase);
+        activeNear = m_layers.activeVolume().gatherInRadius(q0f, brushWorldR, m_glueBase);
     else
-        near = m_layers.activeVolume().gatherInRadius(q0f, brushWorldR);
+        activeNear = m_layers.activeVolume().gatherInRadius(q0f, brushWorldR);
+    if (m_glueStroke)
+        hitNear = m_layers.gatherHitInRadius(q0f, brushWorldR, m_glueHitBase);
+    else {
+        const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> noBases;
+        hitNear = m_layers.gatherHitInRadius(q0f, brushWorldR, noBases);
+    }
 
     struct Contact { float sx, sy, depth; }; // screen px + absolute model depth
     std::vector<Contact> contacts;
-    contacts.reserve(near.size() + 64);
+    contacts.reserve(hitNear.size() + 64);
 
     // (a) SDF surface: sphere-trace a coarse grid over the footprint disk.
     {
@@ -3593,9 +3640,9 @@ void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int 
 
     // (b) Pre-stroke splats under the brush (projected to screen).
     {
-        const int stride = near.size() > 128 ? int(near.size() / 128) + 1 : 1;
-        for (size_t i = 0; i < near.size(); i += size_t(stride)) {
-            const QVector3D sp(near[i].pos[0], near[i].pos[1], near[i].pos[2]);
+        const int stride = hitNear.size() > 128 ? int(hitNear.size() / 128) + 1 : 1;
+        for (size_t i = 0; i < hitNear.size(); i += size_t(stride)) {
+            const QVector3D sp(hitNear[i].pos[0], hitNear[i].pos[1], hitNear[i].pos[2]);
             QPointF scr;
             if (!worldToScreen(model.map(sp), sz, camDist, scr))
                 continue;
@@ -3605,9 +3652,10 @@ void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int 
     }
 
     YS_LOG("glue/mass",
-            "stroke=%d base=%zu near=%zu contacts=%zu plane=%d planeD=%.4f cameraPlaneD=%.4f "
-            "brushR=%.4f Q0m=(%.4f,%.4f,%.4f)",
-            int(m_glueStroke), m_glueBase.size(), near.size(), contacts.size(), int(planeValid),
+            "stroke=%d base=%zu near=%zu active=%zu contacts=%zu plane=%d planeD=%.4f "
+            "cameraPlaneD=%.4f brushR=%.4f Q0m=(%.4f,%.4f,%.4f)",
+            int(m_glueStroke), m_glueBase.size(), hitNear.size(), activeNear.size(),
+            contacts.size(), int(planeValid),
             planeD, cameraPlaneD, brushWorldR, Q0m.x(), Q0m.y(), Q0m.z());
 
     // Shepard sheet over the footprint screen bbox with the camera plane as prior.
@@ -3662,7 +3710,7 @@ void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int 
     // by a continuous anisotropy confidence (no hard valid/!valid flip when the
     // cloud swells isotropic), then temporally blended with the previous stamp so
     // adjacent stamps stop popping between tones.
-    const SplatFrame frame = splatLocalFrame(near.data(), int(near.size()), planeNf);
+    const SplatFrame frame = splatLocalFrame(activeNear.data(), int(activeNear.size()), planeNf);
     float conf = 0.0f;
     if (frame.scale[2] > 1e-6f) {
         conf = std::max(0.0f,
@@ -3675,7 +3723,7 @@ void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int 
     const float onl = std::sqrt(outN[0] * outN[0] + outN[1] * outN[1] + outN[2] * outN[2]);
     if (onl > 1e-6f) { outN[0] /= onl; outN[1] /= onl; outN[2] /= onl; }
     // (2) Cheap AO from the local neighbour count (crevice / thick mass darkens).
-    const float aoT = float(near.size()) / splatcfg::kAoRefCount;
+    const float aoT = float(activeNear.size()) / splatcfg::kAoRefCount;
     float ao = std::max(splatcfg::kAoMin, 1.0f / (1.0f + aoT));
     ao = 1.0f + (ao - 1.0f) * splatcfg::kAoStrength;
 
@@ -4473,6 +4521,13 @@ bool TriangleWindow::layerVisible(int index) const
     return true;
 }
 
+bool TriangleWindow::layerHit(int index) const
+{
+    if (m_renderer && index >= 0 && size_t(index) < m_renderer->layerCount())
+        return m_renderer->layerHit(size_t(index));
+    return true;
+}
+
 int TriangleWindow::activeLayerIndex() const
 {
     return m_renderer ? int(m_renderer->activeLayerIndex()) : 0;
@@ -4526,6 +4581,17 @@ void TriangleWindow::setLayerVisible(int index, bool visible)
     if (!m_renderer || index < 0)
         return;
     if (m_renderer->setLayerVisible(size_t(index), visible)) {
+        emit layersChanged();
+        markProjectDirty();
+        requestRepaint();
+    }
+}
+
+void TriangleWindow::setLayerHit(int index, bool hit)
+{
+    if (!m_renderer || index < 0)
+        return;
+    if (m_renderer->setLayerHit(size_t(index), hit)) {
         emit layersChanged();
         markProjectDirty();
         requestRepaint();

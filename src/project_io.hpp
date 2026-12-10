@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-// Project persistence codec for `.yousplash` files (format v2). Qt-free and
+// Project persistence codec for `.yousplash` files (format v3). Qt-free and
 // Vulkan-free so tests/project_gate.cpp can validate the round-trip without
 // the app. All integers/floats are written little-endian field by field
 // (never struct dumps) for Linux/Windows portability.
@@ -21,7 +21,7 @@
 //                   splatSeed u32, then opaque metadata bytes (JSON owned by
 //                   the app layer; the codec treats them as opaque)
 //     2 = layer (repeated in layer-list order): nameLen u32 + UTF-8 name,
-//                   visible u8, splatCount u32, splatCount x 20 float32 LE,
+//                   visible u8, hit u8, splatCount u32, splatCount x 20 float32 LE,
 //                   mergeRadius f32, brickCount u32, per brick: key i64 LE,
 //                   dist[kBrick^3] f32 LE, color[kBrick^3] u32 LE
 //     3 = end: zero-length terminator (trailing bytes are an error)
@@ -31,7 +31,7 @@
 // ascending), bricks are sorted by key ascending here. Re-serializing
 // deserialized data is byte-identical.
 
-inline constexpr uint32_t kProjectFormatVersion = 2;
+inline constexpr uint32_t kProjectFormatVersion = 3;
 
 enum class ProjectError {
     None,
@@ -62,6 +62,7 @@ struct ProjectOracleBrick {
 struct ProjectLayerData {
     std::string name;
     bool visible = true;
+    bool hit = true;
     std::vector<Splat> splats;
     std::vector<ProjectOracleBrick> oracleBricks;
     float mergeRadius = 0.0f;

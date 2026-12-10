@@ -30,6 +30,10 @@
 struct SplatLayer {
     std::string name;
     bool visible = true;
+    // Glue hit surface (placement only): when effective (hit && visible) this
+    // layer's splats decide where glue strokes land, never where they are
+    // emitted/normalled/oracle-stamped (those stay active-only). Default ON.
+    bool hit = true;
     SplatVolume volume;
     SdfVolume oracle;
     // Cell key (emission cell) -> absolute indices into the composite where this
@@ -55,6 +59,20 @@ public:
     bool renameLayer(size_t index, const std::string &name);
     // Show/hide a layer; relayouts the composite (its splats appear/disappear).
     bool setVisible(size_t index, bool visible);
+    // Set the glue-hit-surface flag; returns true only on change and
+    // deliberately does NOT relayout() (hit does not affect compositing or
+    // rendering, so no dirty set is cleared and no full re-upload forced).
+    bool setHit(size_t index, bool hit);
+    // Effective hit: flag on AND visible. Out-of-range indices are false.
+    bool hitEffective(size_t index) const;
+    // Indices of the effective-hit layers, in list order.
+    std::vector<size_t> hitLayerIndices() const;
+    // Union gather over the effective-hit layers: per layer, filtered by that
+    // layer's base map when one is present in `bases` (layer index -> per-bucket
+    // sizes from SplatVolume::captureBaseSizes()), unfiltered otherwise.
+    std::vector<Splat> gatherHitInRadius(
+        const float p[3], float R,
+        const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> &bases) const;
     // Change the active layer; relayouts so the active is forced to the end.
     bool setActive(size_t index);
     // Auto-show policy: if the active layer is hidden, make it visible and

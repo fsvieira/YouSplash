@@ -236,6 +236,7 @@ public:
     size_t layerCount() const { return m_layers.count(); }
     const std::string &layerName(size_t i) const { return m_layers.layer(i).name; }
     bool layerVisible(size_t i) const { return m_layers.layer(i).visible; }
+    bool layerHit(size_t i) const { return m_layers.layer(i).hit; }
     size_t activeLayerIndex() const { return m_layers.activeIndex(); }
     // Add a new (auto-named) visible layer, make it active. Returns true.
     bool addLayer();
@@ -245,6 +246,7 @@ public:
     bool moveLayer(size_t from, size_t to);
     bool renameLayer(size_t i, const std::string &name);
     bool setLayerVisible(size_t i, bool visible);
+    bool setLayerHit(size_t i, bool hit);
     bool setActiveLayer(size_t i);
     // Auto-show the active layer: called before a splat stroke so a hidden layer
     // becomes visible as it is painted. Returns true when visibility changed.
@@ -385,6 +387,9 @@ private:
     // (m_glueBase), so the mass created mid-stroke never feeds back.
     bool m_glueStroke = false;
     std::unordered_map<int64_t, size_t> m_glueBase;
+    // Per-layer pre-stroke base sizes for every effective-hit layer, frozen at
+    // press alongside m_glueBase (layer index -> captureBaseSizes()).
+    std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> m_glueHitBase;
     // Hover-computed front-surface plane (model space): the plane the stroke snaps
     // to. Computed on hover (before painting) from the frontmost surface under the
     // cursor, then frozen at stroke start (m_gluePlane*).
@@ -554,12 +559,14 @@ public:
     int layerCount() const;
     QString layerName(int index) const;
     bool layerVisible(int index) const;
+    bool layerHit(int index) const;
     int activeLayerIndex() const;
     void addLayer();
     void removeLayer(int index);
     void moveLayer(int from, int to);
     void renameLayer(int index, const QString &name);
     void setLayerVisible(int index, bool visible);
+    void setLayerHit(int index, bool hit);
     void setActiveLayer(int index);
 
     void setTool(Tool t);

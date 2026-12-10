@@ -91,10 +91,11 @@ Português** (labels below are the Portuguese ones).
   splats out (they are removed on release). Each tool page has **Tamanho**
   (brush size) plus its own Strength/Depth sliders.
 - **Layers** (**Camadas**) — the right-column panel lists the layers: check
-  the eye to show/hide, click a row to make it active, double-click the name
-  to rename, and use **+ / − / ▲ / ▼** to add, remove, move up/down. Painting
-  a hidden layer auto-shows it. **Ficheiro → Novo projecto** (**Ctrl+N**)
-  resets to a single layer.
+  the eye to show/hide, press **⌖** to toggle whether the layer is a glue hit
+  surface (on by default), click a row to make it active, double-click the
+  name to rename, and use **+ / − / ▲ / ▼** to add, remove, move up/down.
+  Painting a hidden layer auto-shows it. **Ficheiro → Novo projecto**
+  (**Ctrl+N**) resets to a single layer.
 - **Ficheiro → Abrir… / Guardar / Guardar como…** — open, save, and save-as a
   `.yousplash` project with all layers, splats, camera/cursor, and
   tool/brush/render settings. The window title shows `*` while there are
@@ -125,7 +126,9 @@ Português** (labels below are the Portuguese ones).
 - **Modo cola** — **Sem cola** (live) / **Com cola** (glue, default). In glue
   mode, **Cola em profundidade** sets the glue reach (1.0 = neutral) and
   **Diluição** controls how much new paint sinks into existing mass instead
-  of growing the silhouette.
+  of growing the silhouette. Glue snaps to every visible layer with **⌖** on
+  (hit surface) while still painting only on the active layer — e.g. turn
+  **⌖** off on the active layer to glue onto another layer's surface.
 - **Style presets** (**Pontos / Névoa / Aguarela / Sólido**) — apply a
   combination of the sliders above.
 - **Renderização + Overlay** — render modes **Difuso / MatCap cor / MatCap sem

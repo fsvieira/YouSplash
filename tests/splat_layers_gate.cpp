@@ -92,6 +92,9 @@ int main() {
         CHECK(layers.count() == 1, "default: exactly one layer");
         CHECK(layers.activeIndex() == 0, "default: layer 0 is active");
         CHECK(layers.layer(0).visible, "default: layer is visible");
+        CHECK(layers.layer(0).hit, "default: hit defaults ON");
+        CHECK(layers.hitEffective(0), "default: hit effective (hit && visible)");
+        CHECK(layers.hitLayerIndices() == std::vector<size_t>{0}, "default: hit indices {0}");
 
         std::vector<SplatSeed> seeds{
             mk(0.0f, 0.0f, 0.0f, 0.01f, 1.0f),
@@ -314,6 +317,8 @@ int main() {
             layers.emitSeedsActive(b.data(), int(b.size()));
             layers.setVisible(1, false);
             layers.setVisible(1, true);
+            layers.setHit(1, false);
+            layers.setHit(1, true);
             layers.setActive(1);
             layers.setActive(0);
             return layers;
@@ -343,6 +348,113 @@ int main() {
         CHECK(layers.activeIndex() == 0, "reset: active 0");
         CHECK(layers.residentSplats() == 0, "reset: empty");
         CHECK(layers.composite().empty(), "reset: empty composite");
+        CHECK(layers.layer(0).hit && layers.hitEffective(0), "reset: hit defaults ON again");
+    }
+
+    // --- (k) glue hit surface flag --------------------------------------------
+    std::printf("--- hit surface ---\n");
+    {
+        SplatLayers layers;
+        layers.addLayer(); // 2 layers, active 1
+        CHECK(layers.layer(1).hit, "hit: addLayer defaults hit ON");
+        CHECK(!layers.setHit(1, true), "hit: unchanged setHit returns false");
+        CHECK(!layers.setHit(99, false), "hit: out-of-range setHit returns false");
+        CHECK(!layers.hitEffective(99), "hit: out-of-range hitEffective is false");
+
+        // setHit must not relayout: composite + uploaded watermark untouched.
+        layers.setActive(0);
+        std::vector<SplatSeed> s{ mk(0.0f, 0.0f, 0.0f, 0.01f, 1.0f) };
+        layers.emitSeedsActive(s.data(), int(s.size()));
+        layers.markCompositeUploaded();
+        const std::vector<Splat> compBefore = layers.composite();
+        const size_t uploadedBefore = layers.compositeUploaded();
+        CHECK(layers.setHit(0, false), "hit: changed setHit returns true");
+        CHECK(!layers.layer(0).hit, "hit: flag stored");
+        CHECK(layers.composite().size() == compBefore.size() &&
+                  sameSplat(layers.composite()[0], compBefore[0]),
+              "hit: composite untouched by setHit (no relayout)");
+        CHECK(layers.compositeUploaded() == uploadedBefore,
+              "hit: compositeUploaded untouched by setHit");
+
+        // Effective = flag && visible; switching active never changes flags.
+        CHECK(!layers.hitEffective(0), "hit: OFF layer not effective while visible");
+        CHECK(layers.hitEffective(1), "hit: ON visible layer effective");
+        layers.setActive(1);
+        layers.setActive(0);
+        CHECK(!layers.layer(0).hit, "hit: OFF sticks across active switches");
+        layers.addLayer(); // third layer, active 2, hit ON
+        layers.setVisible(2, false);
+        CHECK(layers.layer(2).hit && !layers.hitEffective(2),
+              "hit: hidden ON layer keeps flag but is not effective");
+        CHECK(layers.hitLayerIndices() == std::vector<size_t>{1},
+              "hit: indices respect flag AND visibility");
+        layers.setVisible(2, true);
+        CHECK(layers.hitLayerIndices() == (std::vector<size_t>{1, 2}),
+              "hit: re-shown layer resumes in hit indices");
+
+        // Flags travel with their layers through move / remove.
+        // Layers now: [0]=OFF, [1]=ON, [2]=ON(hidden flag test below).
+        layers.setHit(1, false); // [OFF, OFF, ON]
+        CHECK(layers.moveLayer(2, 0), "hit: move layer2 to front");
+        CHECK(layers.layer(0).hit && !layers.layer(1).hit && !layers.layer(2).hit,
+              "hit: flags follow layers on move");
+        CHECK(layers.removeLayer(0), "hit: remove front layer");
+        CHECK(!layers.layer(0).hit && !layers.layer(1).hit,
+              "hit: flags follow layers on remove");
+    }
+
+    // --- (l) gatherHitInRadius union + per-layer base filtering ----------------
+    std::printf("--- gatherHitInRadius ---\n");
+    {
+        SplatLayers layers;
+        layers.addLayer(); // [0,1], active 1
+        // Layer 1 pre-stroke splat, then capture its base.
+        std::vector<SplatSeed> s1{ mk(0.01f, 0.0f, 0.0f, 0.01f, 1.0f) };
+        layers.emitSeedsActive(s1.data(), int(s1.size()));
+        auto base1 = layers.layer(1).volume.captureBaseSizes();
+        // Layer 0 pre-stroke splat, then capture its base.
+        layers.setActive(0);
+        std::vector<SplatSeed> s0{ mk(0.0f, 0.0f, 0.0f, 0.01f, 1.0f) };
+        layers.emitSeedsActive(s0.data(), int(s0.size()));
+        auto base0 = layers.layer(0).volume.captureBaseSizes();
+        // Post-capture extras (same bucket as layer0's pre splat for one of them).
+        std::vector<SplatSeed> extra0{ mk(0.005f, 0.0f, 0.0f, 0.01f, 1.0f),
+                                       mk(-0.01f, 0.0f, 0.0f, 0.01f, 1.0f) };
+        layers.emitSeedsActive(extra0.data(), int(extra0.size()));
+        layers.setActive(1);
+        std::vector<SplatSeed> extra1{ mk(0.02f, 0.0f, 0.0f, 0.01f, 1.0f) };
+        layers.emitSeedsActive(extra1.data(), int(extra1.size()));
+
+        const float center[3] = {0.0f, 0.0f, 0.0f};
+        const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> noBases;
+        const auto all = layers.gatherHitInRadius(center, 0.05f, noBases);
+        CHECK(all.size() == 5, "gatherHit: unfiltered union over both hit layers");
+
+        std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> bases;
+        bases.emplace(0, base0);
+        bases.emplace(1, base1);
+        const auto filtered = layers.gatherHitInRadius(center, 0.05f, bases);
+        CHECK(filtered.size() == 2, "gatherHit: per-layer bases keep only pre-stroke splats");
+        bool hasPre0 = false, hasPre1 = false;
+        for (const Splat &sp : filtered) {
+            hasPre0 = hasPre0 || sp.pos[0] == 0.0f;
+            hasPre1 = hasPre1 || sp.pos[0] == 0.01f;
+        }
+        CHECK(hasPre0 && hasPre1, "gatherHit: pre-stroke splats from BOTH layers present");
+
+        // A layer missing from `bases` is gathered unfiltered.
+        std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> only0;
+        only0.emplace(0, base0);
+        CHECK(layers.gatherHitInRadius(center, 0.05f, only0).size() == 3,
+              "gatherHit: layer absent from bases is unfiltered");
+
+        layers.setHit(1, false);
+        CHECK(layers.gatherHitInRadius(center, 0.05f, bases).size() == 1,
+              "gatherHit: hit-OFF layer excluded (flag)");
+        layers.setHit(1, true);
+        layers.setVisible(1, false);
+        CHECK(layers.gatherHitInRadius(center, 0.05f, bases).size() == 1,
+              "gatherHit: hidden layer excluded (visibility)");
     }
 
     if (g_fail == 0) {

@@ -452,12 +452,14 @@ int main(int argc, char *argv[])
     auto refreshLayers = [window, layersPanel]() {
         QStringList names;
         QList<bool> visible;
+        QList<bool> hit;
         const int n = window->layerCount();
         for (int i = 0; i < n; ++i) {
             names << window->layerName(i);
             visible << window->layerVisible(i);
+            hit << window->layerHit(i);
         }
-        layersPanel->refresh(names, visible, window->activeLayerIndex());
+        layersPanel->refresh(names, visible, hit, window->activeLayerIndex());
     };
     QObject::connect(layersPanel, &LayersPanel::addRequested, window, &TriangleWindow::addLayer);
     QObject::connect(layersPanel, &LayersPanel::removeRequested, window,
@@ -465,6 +467,7 @@ int main(int argc, char *argv[])
     QObject::connect(layersPanel, &LayersPanel::moveRequested, window, &TriangleWindow::moveLayer);
     QObject::connect(layersPanel, &LayersPanel::visibilityChanged, window,
                      &TriangleWindow::setLayerVisible);
+    QObject::connect(layersPanel, &LayersPanel::hitChanged, window, &TriangleWindow::setLayerHit);
     QObject::connect(layersPanel, &LayersPanel::activeChanged, window,
                      &TriangleWindow::setActiveLayer);
     QObject::connect(layersPanel, &LayersPanel::renameChanged, window,

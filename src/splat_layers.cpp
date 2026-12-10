@@ -64,6 +64,40 @@ bool SplatLayers::setVisible(size_t index, bool visible) {
     return true;
 }
 
+bool SplatLayers::setHit(size_t index, bool hit) {
+    if (index >= m_layers.size() || m_layers[index].hit == hit)
+        return false;
+    m_layers[index].hit = hit;
+    // Deliberately no relayout(): hit does not affect the composite.
+    return true;
+}
+
+bool SplatLayers::hitEffective(size_t index) const {
+    return index < m_layers.size() && m_layers[index].hit && m_layers[index].visible;
+}
+
+std::vector<size_t> SplatLayers::hitLayerIndices() const {
+    std::vector<size_t> out;
+    for (size_t i = 0; i < m_layers.size(); ++i)
+        if (m_layers[i].hit && m_layers[i].visible)
+            out.push_back(i);
+    return out;
+}
+
+std::vector<Splat> SplatLayers::gatherHitInRadius(
+    const float p[3], float R,
+    const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> &bases) const {
+    std::vector<Splat> out;
+    for (size_t idx : hitLayerIndices()) {
+        const SplatVolume &vol = m_layers[idx].volume;
+        auto bit = bases.find(idx);
+        std::vector<Splat> part = (bit != bases.end()) ? vol.gatherInRadius(p, R, bit->second)
+                                                       : vol.gatherInRadius(p, R);
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    return out;
+}
+
 bool SplatLayers::setActive(size_t index) {
     if (index >= m_layers.size() || index == m_active)
         return false;

@@ -109,7 +109,7 @@ static void fixSectionCrc(std::vector<uint8_t> &b, size_t sectionStart) {
 // pre-filled with a sentinel and must be untouched on failure.
 static void expectReject(const std::vector<uint8_t> &bytes, ProjectError want, const char *msg) {
     ProjectData out;
-    out.layers.push_back(ProjectLayerData{"SENTINEL", true, {}, {}, 0.0f});
+    out.layers.push_back(ProjectLayerData{"SENTINEL", true, true, {}, {}, 0.0f});
     out.activeLayer = 0;
     ProjectErrorInfo err;
     const bool ok = deserializeProject(bytes, out, err);
@@ -168,6 +168,7 @@ int main() {
         src.activeLayer().oracle.setMergeRadius(0.0037f);
     }
 
+    src.setHit(1, false); // mixed hit flags: OFF on the active (middle) layer
     src.setActive(2);
     src.setVisible(2, false); // hidden + empty
     src.setActive(1);         // active = middle
@@ -202,6 +203,8 @@ int main() {
         CHECK(loaded.layers[0].name == fancyName, "loaded: non-ASCII name round-trips");
         CHECK(loaded.layers[0].visible && loaded.layers[1].visible && !loaded.layers[2].visible,
               "loaded: visibility flags round-trip");
+        CHECK(loaded.layers[0].hit && !loaded.layers[1].hit && loaded.layers[2].hit,
+              "loaded: hit flags round-trip (mixed)");
         for (size_t i = 0; i < 3; ++i) {
             CHECK(multisetEqual(loaded.layers[i].splats, data.layers[i].splats),
                   "loaded: per-layer splat multiset identical");
@@ -231,6 +234,8 @@ int main() {
     if (restored.count() == 3) {
         CHECK(restored.layer(0).name == fancyName, "restore: non-ASCII name");
         CHECK(!restored.layer(2).visible, "restore: hidden layer stays hidden");
+        CHECK(restored.layer(0).hit && !restored.layer(1).hit && restored.layer(2).hit,
+              "restore: hit flags round-trip (mixed)");
         // Oracle sampling equality over the brick extents used above. The
         // source oracle of a non-active layer is only readable via layer().
         const int probes[3][3] = {{0, 0, 0}, {3, -2, 5}, {-9, 7, -4}};
@@ -285,27 +290,49 @@ int main() {
         expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 1 (no migration)");
     }
     {
+        std::vector<uint8_t> bad = bytes;
+        putU32At(bad, 8, 2); // formatVersion v2: rejected by the v3 bump, no migration
+        fixHeaderCrc(bad);
+        expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 2 (no migration)");
+    }
+    {
         // Splat count over the global cap: tamper the (single-layer) count
         // and fix the section CRC. The reader must reject the file whole.
         ProjectData one;
-        one.layers.push_back(ProjectLayerData{"L", true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}, {}, 0.0f});
+        one.layers.push_back(ProjectLayerData{"L", true, true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}, {}, 0.0f});
         one.activeLayer = 0;
         one.nextLayerId = 2;
         one.metadataBytes = {'{', '}'};
         std::vector<uint8_t> bad = serializeProject(one);
         // Layout: header(28) + metadata section(16 + 16 + 2) + layer header(16)
-        // + nameLen(4) + name(1) + visible(1) -> splatCount offset.
-        const size_t splatCountOff = 28 + 16 + (16 + 2) + 16 + 4 + 1 + 1;
+        // + nameLen(4) + name(1) + visible(1) + hit(1) -> splatCount offset.
+        const size_t splatCountOff = 28 + 16 + (16 + 2) + 16 + 4 + 1 + 1 + 1;
         const size_t layerSectionStart = 28 + 16 + (16 + 2);
         putU32At(bad, splatCountOff, uint32_t(splatcfg::kMaxSplats) + 1);
         fixSectionCrc(bad, layerSectionStart);
         expectReject(bad, ProjectError::InvalidData, "reject: splat count over cap");
     }
     {
+        // Hit byte > 1: tamper the (single-layer) hit byte and fix the CRC.
+        ProjectData one;
+        one.layers.push_back(ProjectLayerData{"L", true, true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}, {}, 0.0f});
+        one.activeLayer = 0;
+        one.nextLayerId = 2;
+        one.metadataBytes = {'{', '}'};
+        std::vector<uint8_t> bad = serializeProject(one);
+        // Layout: header(28) + metadata section(16 + 16 + 2) + layer header(16)
+        // + nameLen(4) + name(1) + visible(1) -> hit byte offset.
+        const size_t hitOff = 28 + 16 + (16 + 2) + 16 + 4 + 1 + 1;
+        const size_t layerSectionStart = 28 + 16 + (16 + 2);
+        bad[hitOff] = 2;
+        fixSectionCrc(bad, layerSectionStart);
+        expectReject(bad, ProjectError::InvalidData, "reject: hit byte > 1");
+    }
+    {
         ProjectData nanData;
         Splat sp = mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f);
         sp.pos[0] = std::numeric_limits<float>::quiet_NaN();
-        nanData.layers.push_back(ProjectLayerData{"L", true, {sp}, {}, 0.0f});
+        nanData.layers.push_back(ProjectLayerData{"L", true, true, {sp}, {}, 0.0f});
         nanData.activeLayer = 0;
         nanData.nextLayerId = 2;
         expectReject(serializeProject(nanData), ProjectError::InvalidData, "reject: NaN splat float");
@@ -315,7 +342,7 @@ int main() {
         ProjectOracleBrick b1{SdfVolume::packBrickKey(1, 2, 3), SdfVolume::Brick{}};
         ProjectOracleBrick b2 = b1;
         b2.brick.dist[0] = 0.5f;
-        dup.layers.push_back(ProjectLayerData{"L", true, {}, {b1, b2}, 0.0f});
+        dup.layers.push_back(ProjectLayerData{"L", true, true, {}, {b1, b2}, 0.0f});
         dup.activeLayer = 0;
         dup.nextLayerId = 2;
         expectReject(serializeProject(dup), ProjectError::InvalidData, "reject: duplicate brick key");
@@ -337,6 +364,7 @@ int main() {
         ProjectErrorInfo e;
         CHECK(deserializeProject(b, out, e), "empty: deserialize accepted");
         CHECK(out.layers.size() == 1 && out.layers[0].splats.empty(), "empty: single empty layer");
+        CHECK(out.layers[0].hit, "empty: hit defaults ON");
         SplatLayers back;
         CHECK(restoreProjectLayers(back, out), "empty: restore accepted");
         CHECK(back.count() == 1 && back.residentSplats() == 0, "empty: restored empty");

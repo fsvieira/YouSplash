@@ -336,6 +336,14 @@
         <source>Move layer down</source>
         <translation>Descer camada</translation>
     </message>
+    <message>
+        <source>Show/hide layer</source>
+        <translation>Mostrar/ocultar camada</translation>
+    </message>
+    <message>
+        <source>Glue hit surface</source>
+        <translation>Superfície de contacto da cola</translation>
+    </message>
 </context>
 <context>
     <name>CollapsibleSection</name>

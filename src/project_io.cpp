@@ -179,7 +179,7 @@ std::vector<uint8_t> serializeProject(const ProjectData &data) {
     std::vector<uint8_t> out;
     size_t estimate = kHeaderSize + 16 + 16; // header + metadata prefix + end
     for (const ProjectLayerData &L : data.layers)
-        estimate += 16 + 4 + L.name.size() + 1 + 4 + L.splats.size() * kSplatBytes + 4 + 4 +
+        estimate += 16 + 4 + L.name.size() + 1 + 1 + 4 + L.splats.size() * kSplatBytes + 4 + 4 +
                     L.oracleBricks.size() * kBrickBytes;
     out.reserve(estimate);
 
@@ -208,11 +208,12 @@ std::vector<uint8_t> serializeProject(const ProjectData &data) {
     // Layer sections.
     for (const ProjectLayerData &L : data.layers) {
         std::vector<uint8_t> payload;
-        payload.reserve(4 + L.name.size() + 1 + 4 + L.splats.size() * kSplatBytes + 4 + 4 +
+        payload.reserve(4 + L.name.size() + 1 + 1 + 4 + L.splats.size() * kSplatBytes + 4 + 4 +
                         L.oracleBricks.size() * kBrickBytes);
         putU32(payload, uint32_t(L.name.size()));
         putBytes(payload, reinterpret_cast<const uint8_t *>(L.name.data()), L.name.size());
         payload.push_back(L.visible ? uint8_t(1) : uint8_t(0));
+        payload.push_back(L.hit ? uint8_t(1) : uint8_t(0));
         putU32(payload, uint32_t(L.splats.size()));
         for (const Splat &sp : L.splats) {
             const float fields[20] = {sp.pos[0], sp.pos[1], sp.pos[2], sp.scale[0], sp.scale[1],
@@ -352,6 +353,12 @@ bool deserializeProject(std::span<const uint8_t> data, ProjectData &out, Project
             if (vis > 1)
                 return fail(ProjectError::InvalidData, "layer visibility byte is invalid");
             layer.visible = vis != 0;
+            uint8_t hitByte = 0;
+            if (!r.getU8(hitByte))
+                return fail(ProjectError::InvalidData, "layer section is truncated");
+            if (hitByte > 1)
+                return fail(ProjectError::InvalidData, "layer hit byte is invalid");
+            layer.hit = hitByte != 0;
             uint32_t splatCount = 0;
             if (!r.getU32(splatCount))
                 return fail(ProjectError::InvalidData, "layer section is truncated");
@@ -461,6 +468,7 @@ ProjectData collectProjectData(const SplatLayers &layers) {
         ProjectLayerData layer;
         layer.name = L.name;
         layer.visible = L.visible;
+        layer.hit = L.hit;
         layer.mergeRadius = L.oracle.mergeRadius();
         // Splats: bucket-by-bucket with cell keys sorted ascending.
         std::vector<int64_t> keys;
@@ -506,6 +514,7 @@ bool restoreProjectLayers(SplatLayers &layers, const ProjectData &data) {
         SplatLayer L;
         L.name = ld.name;
         L.visible = ld.visible;
+        L.hit = ld.hit;
         for (const Splat &sp : ld.splats)
             if (!splatFinite(sp))
                 return false;
