@@ -1,0 +1,90 @@
+#version 450
+
+// Project every splat and bin it into the tiles its screen AABB overlaps. Each
+// overlapped tile gets an atomic-appended (splatIndex, depth) entry; the depth is
+// the view-space distance (clip.w) used by splat_sort.comp for the per-tile
+// back-to-front ordering. One thread per splat.
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Splats {
+    float splatData[]; // 20 floats per splat
+} splats;
+
+layout(std430, binding = 1) writeonly buffer TileList {
+    uint tileList[];   // splat index per (tile, slot)
+} list;
+
+layout(std430, binding = 2) writeonly buffer TileDepth {
+    float tileDepth[]; // view depth per (tile, slot)
+} depth;
+
+layout(std430, binding = 3) buffer TileCount {
+    uint tileCount[];  // active slots per tile (atomic)
+} counts;
+
+layout(push_constant) uniform PC {
+    mat4 mvp;
+    vec4 viewport;   // xy = framebuffer size (px)
+    vec4 params;     // x = tileSize, y = maxPerTile, z = tilesX, w = tilesY
+    vec4 extra;      // x = numSplats
+};
+
+void main() {
+    const uint tid = gl_GlobalInvocationID.x;
+    if (tid >= uint(extra.x + 0.5))
+        return;
+
+    const int tileSize   = int(params.x + 0.5);
+    const int maxPerTile = int(params.y + 0.5);
+    const int tilesX     = int(params.z + 0.5);
+    const int tilesY     = int(params.w + 0.5);
+
+    const int base = int(tid) * 20;
+    vec3 pos = vec3(splats.splatData[base + 0], splats.splatData[base + 1], splats.splatData[base + 2]);
+    vec3 scale = vec3(splats.splatData[base + 3], splats.splatData[base + 4], splats.splatData[base + 5]);
+    vec4 quat = vec4(splats.splatData[base + 6], splats.splatData[base + 7], splats.splatData[base + 8], splats.splatData[base + 9]);
+
+    vec4 clip0 = mvp * vec4(pos, 1.0);
+    if (clip0.w <= 1e-4)
+        return; // behind the camera
+    vec2 s0 = (clip0.xy / clip0.w) * 0.5 + 0.5;
+    s0 *= viewport.xy;
+
+    // Conservative screen radius: project the largest scale axis extent.
+    float n = inversesqrt(dot(quat, quat) + 1e-12);
+    vec3 q = quat.xyz * n;
+    float w = quat.w * n;
+    mat3 R = mat3(
+        1.0 - 2.0 * (q.y*q.y + q.z*q.z), 2.0 * (q.x*q.y + q.z*w), 2.0 * (q.x*q.z - q.y*w),
+        2.0 * (q.x*q.y - q.z*w), 1.0 - 2.0 * (q.x*q.x + q.z*q.z), 2.0 * (q.y*q.z + q.x*w),
+        2.0 * (q.x*q.z + q.y*w), 2.0 * (q.y*q.z - q.x*w), 1.0 - 2.0 * (q.x*q.x + q.y*q.y));
+    float maxScale = max(scale.x, max(scale.y, scale.z));
+    vec3 axis = R[0] * (3.0 * maxScale); // 3 std covers the quad half-extents
+    vec4 c = mvp * vec4(pos + axis, 1.0);
+    vec2 d = (c.xy / c.w) * 0.5 + 0.5;
+    d *= viewport.xy; // to pixels, matching s0
+    float rpx = length(d - s0) + 1.0;
+
+    // Tile AABB.
+    int x0 = int(floor((s0.x - rpx) / tileSize));
+    int y0 = int(floor((s0.y - rpx) / tileSize));
+    int x1 = int(floor((s0.x + rpx) / tileSize));
+    int y1 = int(floor((s0.y + rpx) / tileSize));
+    x0 = max(x0, 0); y0 = max(y0, 0);
+    x1 = min(x1, tilesX - 1); y1 = min(y1, tilesY - 1);
+
+    float depthv = clip0.w; // view-space distance (larger = farther)
+
+    for (int ty = y0; ty <= y1; ++ty) {
+        for (int tx = x0; tx <= x1; ++tx) {
+            const int tile = ty * tilesX + tx;
+            const uint slot = atomicAdd(counts.tileCount[tile], 1u);
+            if (slot >= uint(maxPerTile))
+                continue; // per-tile cap: drop (prototype limitation)
+            const int idx = tile * maxPerTile + int(slot);
+            list.tileList[idx] = tid;
+            depth.tileDepth[idx] = depthv;
+        }
+    }
+}

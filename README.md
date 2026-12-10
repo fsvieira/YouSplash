@@ -1,0 +1,161 @@
+# easy3D
+
+Paint in 3D with a screen-space brush: every dab you lay down becomes a
+persistent cloud of 3D Gaussian splats that you can orbit around, layer,
+save, and export. easy3D is a small C++20 + Qt 6 + Vulkan painting toy
+(currently v0.1.0) aimed at artists and prototypers experimenting with
+3D Gaussian splat painting — no mesh modeling, no scene graph, just paint
+that lives in 3D.
+
+## Highlights
+
+- **Brush with optional glue mode** — paint freely onto the camera plane,
+  or switch on glue so a stroke snaps onto the surface you already painted
+  instead of floating in front of it.
+- **Four tools** — Brush, Flatten, Smooth and Eraser for shaping existing
+  paint without adding or removing splats unintentionally.
+- **Layers** — keep independent paint layers (add, hide, reorder, rename);
+  only the active layer receives new strokes.
+- **`.easy3d` projects** — save and reopen everything: layers, splats,
+  camera, and tool settings (**Ctrl+O / Ctrl+S / Ctrl+Shift+S**).
+- **PLY export** — export the visible layers as a standard binary 3DGS PLY
+  for external Gaussian-splat viewers.
+- **Portable Windows build** — a self-contained folder with `easy3d.exe`,
+  the Qt runtime and pre-compiled shaders (see below).
+
+## Build & run
+
+### Requirements
+
+| Requirement | Notes |
+|---|---|
+| CMake ≥ 3.24, Ninja, a C++20 compiler | |
+| Qt 6 development files | Modules `Gui`, `Widgets` **and** `Svg`, plus `lrelease` (Qt6 LinguistTools) — CMake fails without it |
+| Vulkan development files + loader/ICD | e.g. Mesa `lvp`/lavapipe or a hardware driver |
+| `glslangValidator` | `glslang-tools`, compiles the GLSL shaders to SPIR-V |
+
+On Debian/Ubuntu:
+
+```bash
+sudo apt install qt6-base-dev qt6-svg-dev qttools6-dev-tools libvulkan-dev glslang-tools
+```
+
+(On Debian the Svg dev package is named `libqt6svg6-dev` instead.)
+
+### Linux (native)
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+./build/easy3d
+```
+
+Requires a running X11/Wayland session and a Vulkan ICD.
+
+### Windows (portable, cross-compiled from Linux)
+
+Produces `dist/easy3d-win64/` with `easy3d.exe`, the Qt6 runtime, the
+pre-compiled shaders, and the licence texts (`licenses/`, `NOTICE`). Needs
+`podman` (or `docker`) and `glslangValidator` on the host:
+
+```bash
+sudo apt install glslang-tools
+./cross/build.sh
+```
+
+Ship the whole `dist/easy3d-win64/` folder to Windows and run `easy3d.exe`.
+`vulkan-1.dll` is not bundled — it comes with the GPU driver on any
+Vulkan-capable machine. See `cross/README.md` for details.
+
+## Controls
+
+English by default; switch to Portuguese via **Ficheiro → Translations →
+Português** (labels below are the Portuguese ones).
+
+- **Left mouse button** — use the active tool on the **active layer**.
+  With the **Brush** (**Pincel**), paint splats: in **Modo cola → Com cola**
+  (default) the stroke is committed on release and glued to the existing
+  surface; in **Sem cola** paint is emitted live during the drag. **Flatten**
+  (**Aplanar**) moves existing splats toward a local plane, **Smooth**
+  (**Suavizar**) pulls them toward their neighbours' plane (**Preenchimento**
+  > 0 also adds splats in sparse areas), and **Eraser** (**Borracha**) fades
+  splats out (they are removed on release). Each tool page has **Tamanho**
+  (brush size) plus its own Strength/Depth sliders.
+- **Layers** (**Camadas**) — the right-column panel lists the layers: check
+  the eye to show/hide, click a row to make it active, double-click the name
+  to rename, and use **+ / − / ▲ / ▼** to add, remove, move up/down. Painting
+  a hidden layer auto-shows it. **Ficheiro → Novo projecto** (**Ctrl+N**)
+  resets to a single layer.
+- **Ficheiro → Abrir… / Guardar / Guardar como…** — open, save, and save-as a
+  `.easy3d` project with all layers, splats, camera/cursor, and
+  tool/brush/render settings. The window title shows `*` while there are
+  unsaved changes; opening another project, starting a new one, or closing
+  the window with unsaved changes prompts to save first (a failed load
+  leaves the current project untouched).
+- **Ficheiro → Exportar PLY…** — export the visible layers' splats as a
+  binary 3DGS PLY for external viewers; hidden layers are excluded and the
+  project file is untouched. An options dialog (both on by default) can bake
+  shading/AO into the colour and compensate the splat alpha profile; the
+  SuperSplat PLY orientation (−Y up) is applied automatically.
+- **Right mouse button** — orbit the view (yaw/pitch) **around the global 3D
+  cursor**. **Shift + right-drag** pans the view. There is no free-fly / FPS
+  camera mode. Dragging the orientation gizmo (top-right corner) also orbits.
+- **Mouse wheel** — dolly-zoom in/out (ignored mid-gesture, while painting or
+  orbiting).
+- **Q** — toggle the navigation sphere.
+- **3D cursor** — the global cursor (disk) is the camera's orbit center; drag
+  it to choose the point the view rotates around.
+- **Palette** (**Cor**) — pick the splat color.
+- **Tamanho** — brush size. **Dureza** — edge softness. **Alfa** — opacity.
+- **Profundidade** — cloud depth (fraction of brush size).
+- **Preenchimento** — splat radius = fill × tamanho (low = points, high = full
+  stroke). **Densidade** — spray spacing / fuse. **Fluxo** — per-dab opacity.
+- **Relevo** — per-dab surface-normal dome baked into each splat (0 = flat disk
+  shading the mass face, >0 = rounded paint dab). Applies to new dabs only:
+  moving it afterwards does not re-shade existing paint.
+- **Modo cola** — **Sem cola** (live) / **Com cola** (glue, default). In glue
+  mode, **Cola em profundidade** sets the glue reach (1.0 = neutral) and
+  **Diluição** controls how much new paint sinks into existing mass instead
+  of growing the silhouette.
+- **Style presets** (**Pontos / Névoa / Aguarela / Sólido**) — apply a
+  combination of the sliders above.
+- **Renderização + Overlay** — render modes **Difuso / MatCap cor / MatCap sem
+  cor / Sem luz** (icon buttons); **Overlay ligado** with color and alpha;
+  **Fundo** — **Preto / Branco** (white makes the splat translucency visible).
+
+## Tests (gates)
+
+The standalone CPU checks (no Qt, no Vulkan; each exits 0 on pass) are built
+with the app. Run them all with:
+
+```bash
+cmake --build build
+for g in build/*_gate; do "$g" || echo "FAILED: $g"; done
+```
+
+There are 17 gates (`sdf_region_gate`, `project_gate`, `ply_export_gate`, and
+the `splat_*_gate` family covering the splat store, emission, glue, eraser,
+flatten, smooth, layers, normals, projection and the hidden SDF oracle).
+See `ARCH.md` §9 for what each one validates.
+
+## Documentation
+
+- [`ARCH.md`](ARCH.md) — technical details: rendering pipeline, data model,
+  `.easy3d` file format, and PLY export.
+- [`cross/README.md`](cross/README.md) — the Windows portable build.
+
+## Known limits
+
+Prototype limits, in short: no undo/redo, no selection/transform over splats,
+a single global splat cap shared by all layers, and a dormant hover marker.
+See `ARCH.md` §10 for the full list.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE); the icons in `assets/icons/` are **CC0-1.0**
+(public domain, see [`assets/icons/LICENSE`](assets/icons/LICENSE)). easy3D
+uses **Qt 6 under the LGPLv3**
+(dynamically linked; on Windows the Qt DLLs ship as separate files so they
+can be replaced/relinked). See [`THIRD-PARTY.md`](THIRD-PARTY.md) for the
+exact Qt version shipped, the corresponding-source offer, and the full
+licence texts in `licenses/`.

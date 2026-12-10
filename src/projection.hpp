@@ -1,0 +1,73 @@
+#pragma once
+
+// Qt-free screen<->model projection shared by the SDF region stampers
+// (src/sdf_volume.cpp), the splat "cola" (glue) commit/hover
+// (src/main_window.cpp) and the standalone gates. The camera sits on +Z at
+// `camDist` and the model matrix is column-major (matching
+// QMatrix4x4::constData()). The projection matches the app's
+// screenToWorld/worldToScreen: depth = camDist - world.z,
+// halfH = depth*tanHalfFov, halfW = halfH*aspect,
+// px = ((x/halfW+1)*0.5*fbW, (1-y/halfH)*0.5*fbH). Keeping one definition here
+// means the commit, the hover guide and the gate all project identically.
+//
+// No Qt, no Vulkan: only sdf.hpp, so the gates can include it directly.
+
+#include "sdf.hpp"
+
+// Camera/model frame for the 2D<->3D projection. `model` is the column-major 4x4
+// model matrix (rotation + translation, no scale).
+struct ViewFrame {
+    float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; // column-major
+    float camDist    = 3.0f;
+    float tanHalfFov = 0.41421356f; // tan(45deg/2)
+    float aspect     = 1.0f;
+    int   fbW        = 0;
+    int   fbH        = 0;
+};
+
+// world = model * point (column-major, affine).
+inline sdf::Vec xformPoint(const float *m, const sdf::Vec &p) {
+    return sdf::Vec{m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+                    m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+                    m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
+}
+
+// direction = linear(model) * dir (column-major, translation ignored).
+inline sdf::Vec xformDir(const float *m, const sdf::Vec &d) {
+    return sdf::Vec{m[0] * d.x + m[4] * d.y + m[8] * d.z,
+                    m[1] * d.x + m[5] * d.y + m[9] * d.z,
+                    m[2] * d.x + m[6] * d.y + m[10] * d.z};
+}
+
+// Project a world-space point to mask pixels (Y-down). False when the point is
+// at/behind the camera (depth <= 0) or the frustum is degenerate. Matches the
+// app's worldToScreen.
+inline bool projectToMask(const ViewFrame &xf, const sdf::Vec &world, float &sx, float &sy) {
+    const float depth = xf.camDist - world.z;
+    if (depth <= 1e-4f)
+        return false;
+    const float halfH = depth * xf.tanHalfFov;
+    const float halfW = halfH * xf.aspect;
+    if (halfW <= 1e-6f || halfH <= 1e-6f)
+        return false;
+    sx = (world.x / halfW + 1.0f) * 0.5f * float(xf.fbW);
+    sy = (1.0f - world.y / halfH) * 0.5f * float(xf.fbH);
+    return true;
+}
+
+// Camera ray (world) through a mask pixel, then transformed to model space and
+// intersected with the plane (nrm, planeD). Returns false on a grazing ray.
+inline bool maskPointOnPlane(const ViewFrame &xf, const float *modelInv, const sdf::Vec &nrm,
+                             float planeD, float sx, float sy, sdf::Vec &out) {
+    const float ndcX = 2.0f * sx / float(xf.fbW) - 1.0f;
+    const float ndcYgl = 1.0f - 2.0f * sy / float(xf.fbH);
+    const sdf::Vec dirWorld{ndcX * xf.tanHalfFov * xf.aspect, ndcYgl * xf.tanHalfFov, -1.0f};
+    const sdf::Vec ro = xformPoint(modelInv, sdf::Vec{0.0f, 0.0f, xf.camDist});
+    const sdf::Vec rd = xformDir(modelInv, dirWorld);
+    const float denom = sdf::dot(rd, nrm);
+    if (std::fabs(denom) < 1e-6f)
+        return false;
+    const float t = (planeD - sdf::dot(ro, nrm)) / denom;
+    out = ro + rd * t;
+    return true;
+}

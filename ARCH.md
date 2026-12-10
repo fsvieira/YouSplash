@@ -1,0 +1,251 @@
+# ARCH — Technical Documentation (easy3D-3)
+
+> 3D painting by **persistent splats** (3DGS — Gaussian Splatting) emitted in **screen space** (2D, always under the cursor). The render is a **tile-based** rasterizer (EWA → 2D, global back-to-front sort, alpha-blend, no depth buffer). No mesh, no rendered SDF, no ray-marching.
+>
+> **Hidden SDF oracle.** Splats get normals/AO from splat of a `SdfVolume` **dedicated and never rendered** (`m_splatSdf` + `splatoracle::sample`): each emitter stamps the footprint (1:1, extruded ±`halfThick`) **before** the per-splat cycle, and the normal/AO become the SDF gradient where there is mass nearby. So a solid cube shows distinct faces, without a raymarched surface appearing.
+
+---
+
+## 1. Overview
+
+There is a single brush (**Splat**, `Tool::Splat`) with a toggleable glue mode:
+
+- **Glue mode (default: on)** — the stroke is rasterized into a 2D mask during the drag; on release the entire region becomes **one** cloud of splats whose depth adjusts to a Shepard sheet built from **pre-stroke** splats under the brush (camera plane as prior). Where there is no cloud, stays on the camera plane.
+- **No-glue mode** — **live 3D emission** during the drag (press + each move), no 2D canvas and no commit on release. Each stamp builds a synthetic footprint (disk) and calls `emitSplatCloud`.
+
+Color lives per splat (not per voxel) and survives orbit (model space).
+
+Besides the painting brush, the toolbar includes the **Eraser** (`Tool::Erase`): erases **visible** splats within a **view-along shell** (side disk × depth), reducing opacity per pass and **compacting** on stroke release (see §5.4). No undo/redo and no exact occlusion (no depth buffer) — like the remaining tools.
+
+---
+
+## 2. Stack and dependencies
+
+| Layer      | Technology                                                        |
+|------------|-------------------------------------------------------------------|
+| Language   | C++20 (no extensions)                                             |
+| Build      | CMake ≥ 3.24 + Ninja                                              |
+| UI         | Qt6 (`Gui`, `Widgets`, `Svg`)                                     |
+| GPU        | Vulkan (loader + ICD; `QVulkanWindow`/`QVulkanWindowRenderer`)    |
+| Shaders    | GLSL 450 → SPIR-V via `glslangValidator`                          |
+
+**Build:**
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+```
+
+**Execution:** `./build/easy3d` (requires X11/Wayland session + Vulkan ICD, e.g. Mesa `lvp`/lavapipe).
+
+---
+
+## 3. File structure
+
+```text
+CMakeLists.txt                 build + validation gates
+shaders/                       GLSL 450
+  splat.vert/.frag             3DGS: EWA projection, 2D gaussian, alpha (instanced)
+  splat_init.comp              view-space depth + per-splat index
+  splat_sort.comp              global bitonic sort back-to-front
+  tex.vert/.frag               textured quad of active stroke (Glue 2D preview)
+  overlay.vert/.frag           fullscreen contrast overlay
+  marker.vert/.frag            2D cursor disk (hover, dormant)
+  gizmo.vert/.frag             orientation gizmo (3 axes + center)
+  line.vert/.frag              2D lines in device px (brush preview + guide)
+  sphere.vert/.frag            translucent navigation sphere
+src/
+  main.cpp                     QApplication + UI assembly (ToolStrip|view|Panel)
+  main_window.hpp/.cpp         Vulkan window + renderer + input (app core)
+  splat.hpp                    struct Splat + covariance(quat,scale) + combineSplats
+  splat_config.hpp             splat constants (cell, cap, tile, flat, defaults)
+  splat_volume.hpp/.cpp        SplatVolume: spatial buckets, emitSeeds, dirty, bounds, removeCulled
+  splat_erase.hpp              Qt-free Eraser core (view-along shell + falloff)
+  splat_glue.hpp               Qt-free Glue core (projection, sampling, Shepard sheet)
+  splat_oracle.hpp             per-splat oracle (normal/AO from hidden SDF)
+  sdf.hpp/.cpp                 SDF math (capsule, gradient) — oracle core
+  sdf_config.hpp               shared SDF constants (voxel, halo, kEmpty)
+  sdf_volume.hpp/.cpp          SdfVolume: bricks, stampRegion, sampleDist/Grad (oracle)
+  mask.hpp                     raster→contour + signed EDT (used by Glue)
+  canvas.hpp/.cpp              active stroke 2D raster (RGBA8, premultiplied)
+  spray.hpp                    Qt-free spray generator (emitter footprints)
+  projection.hpp               projection/unprojection helpers
+  orientation_gizmo.hpp/.cpp   translucent Qt gizmo in corner
+  ui/                          ToolStrip, ContextPanel, PaletteWidget, CollapsibleSection
+tests/
+  splat_volume_gate.cpp        splat store (cap, buckets/dirty, AABB, determinism)
+  splat_covariance_gate.cpp    covariance Σ(quat,scale) + combineSplats
+  splat_spray_gate.cpp         spray reused (anti-blob, 1:1 radius, emission)
+  splat_project_gate.cpp       EWA projection (CPU ref.) center+covariance → screen
+  splat_frame_gate.cpp         splatLocalFrame + gatherInRadius
+  splat_glue_gate.cpp          Glue: projection round-trip + Shepard sheet
+  splat_seed_gate.cpp          advancing seed (determinism)
+  splat_cover_gate.cpp         Fill+Flow+Density → coverage
+  splat_normal_gate.cpp        normals + relief cap per dab
+  splat_sdf_oracle_gate.cpp    hidden SDF oracle (normals/AO + cube regression)
+  splat_erase_gate.cpp         Eraser: shell (inShell/falloff) + removeCulled (AABB)
+  sdf_region_gate.cpp          stampRegion (oracle core) extrude 1:1
+```
+
+---
+
+## 4. Data model — splats
+
+### 4.1 The splat (`src/splat.hpp`)
+
+Anisotropic + diffuse RGB + **surface normal** + **baked AO** + **baked relief**, no SH: `pos(3) + scale(3) + quat(4) + rgb(3) + opacity(1) + falloff(1) + normal(3) + ao(1) + relief(1)` = 20 floats. The covariance `Σ = R·diag(scale²)·Rᵀ` is derived from the quat; `combineSplats` re-packs the combined covariance (parallel axis theorem) via a symmetric 3×3 Jacobi solver, the combined normal (opacity/volume-weighted average, re-normalized) and the AO and relief (weighted averages).
+
+### 4.2 Source of truth (`src/splat_volume.hpp/.cpp`, Qt-free)
+
+`SplatVolume` with spatial buckets by hash (`packCellKey`, 21 bits/axis), `emitSeeds`, `dirtyCells`, dynamic AABB, `clear`, `gatherInRadius`, `captureBaseSizes`. `splat_config.hpp` centralizes the constants (cell, cap, tile, max splats/tile, flat, slider defaults).
+
+**Layers (`src/splat_layers.hpp/.cpp`, Qt-free).** `SplatLayers` holds an ordered list of `SplatLayer` — each with its own `SplatVolume` (layer source of truth) and its own `SdfVolume` (hidden per-layer oracle, see 4.4) — plus a single **composite mirror** that the device buffer loads. `composite()` is the concatenation of splats from **visible** layers, in storage order, with the **active layer forced to the end**; order does not affect render (the global sort reorders by depth each frame), the invariant exists only so emissions (always on active) are a *tail append* of the composite (reuses the tail path of `uploadSplatDirty`, without inserting in the middle). `localIndex` maps the emit cell key to the **absolute** indices in the composite (for the dirty mapping); `relayout()` rebuilds composite + `localIndex` + `base` of visible and forces `compositeUploaded = 0` (full re-upload). The cap `kMaxSplats` is **global** (sum of all layers, visible or not), because the device buffer is unique: `emitSeedsActive` limits to `remainingCapacity()`. `sceneRadiusVisible()` is the union of AABBs of visible layers.
+
+### 4.3 Forward lighting (per splat, at draw time)
+
+`splat.vert` projects the EWA quad (stride 20) and passes to the fragment the surface normal, a deterministic tangent basis `(T,B)`, the baked AO and the baked relief; `splat.frag` does **per-pixel** shading in a single attachment (`defaultRenderPass`), no G-buffer nor light pass. The per-pixel normal is the splat normal **perturbed by a radial cap** in the tangent plane (`Np = normalize(N + (T·qx + B·qy)·relief)`), where relief is the **per-splat baked** value captured from the **Relief** slider at emission (0 = smooth disk; >0 = rounded dab) — moving the slider afterwards only affects new dabs. Shading is in **model space** (`params.xyz = L_model`, pre-transformed by `mat3(modelInv)` in `drawSplats`); `params.w` carries the **render mode** (0 diffuse, 1 colored matcap, 2 matcap no color, 3 no light).
+
+The normal is **consistent** to reveal form: **free spray** → view normal at emission instant; **glue / add-mass** → normal **real by PCA** of local cloud mean plane (`splatLocalFrame`), in model space and orbit-invariant, with smooth fallback. Orientation (`quat = quatFromZTo(normal)`) aligns local +Z to final normal.
+
+### 4.4 Hidden SDF oracle (per splat, at emission)
+
+Where there is **mass** near the point (`sampleDist < kEmpty − kSdfGradEps·voxelSize`), the normal and AO are **replaced** by the **SDF gradient** (outward unit normal, 6 taps) and by **SDF taps along the normal** (`src/splat_oracle.hpp`, Qt-free, deterministic); since the gradient points to the nearest surface even **inside** the solid, a full cube shows distinct faces. The three emitters (`emitSplatCloud`, `emitAddMassCloud`, `commitSplatGlueStroke`) call the oracle per splat. Since the brush **does not** write to the rendered volume (there isn't one), the oracle reads the **active layer's `SdfVolume`** (`src/splat_layers.hpp`); each layer has its oracle, so no normal leak between layers (bricks are only allocated where painted). `clearAll` resets the single layer and clears its oracle.
+
+### 4.5 AO (offset 18)
+
+Cheap occlusion (local density per stamp, or SDF oracle near surface) baked into `[kAoMin,1]` and multiplied in `splat.frag` (`lit·ao`) — that's what makes relief read without depth buffer nor shadow map.
+
+---
+
+## 5. Emission
+
+### 5.1 Splats (live emission per stamp)
+
+Each stamp builds a synthetic footprint — square raster `(2r+1)²` (device px, `r = m_brushRadius·dpr·(cursorDepth/camDist)`) with a filled disk (`edt = dist − r`, `<=0` inside) — and calls `PlaneRenderer::emitSplatCloud`. The move **interpolates** between last stamp and cursor (step ≈ `max(1, r·0.25)`).
+
+`emitSplatCloud(edt, rw, rh, centerDepth, sz, camDist, centerPx, color, seed)`:
+- `refHalfWidth = 0.5·(rw−1)·worldPerPx(centerDepth,H)` comes from **Size**.
+- **N points in random positions** on the disk (uniform by area: `rr = radPx·sqrt(u)`, `th = 2π·v`), `N` from **Density** as area fraction (`clamp(round(dens·kSplatsPerArea·π·refHalfWidth²), 4, 400)`).
+- `sprayHash01` with **click nonce** (from `centerPx`) and **advancing seed** (`m_splatSeed += kSeedStep`): repeated passes reshuffle and fill.
+- Plane = **camera plane through mouse** (`centerDepth = max(0.05, cursorDepth())`).
+- `seed_world = P0 + right·(px·wpp) + up·(−py·wpp) + (0,0,1)·wz` (`wz` random in ±`halfThick`); `pos = modelInv·seed_world`.
+- `radius = fill·refHalfWidth` (**Fill** 0.05..0.70, decoupled from Depth/Hardness); `scale = (r, r, r·flat)`, `flat = kFlat`.
+- `opacity = alfa·flow` (**Flow** per dab), `falloff = 1−Hardness` (edge `smoothstep` in `splat.frag`).
+- `SplatVolume::emitSeeds` marks dirty cells; emission goes through `SplatLayers::emitSeedsActive`, which writes into the **active layer** volume (limited by global cap) and, if active is visible, does `push_back` at **end of composite** (mirror grows 1:1 in emission order). Only the active layer receives strokes; hiding/painting on a hidden layer does *auto-show* before 1st stamp (`ensureActiveVisible`, on press).
+
+**Presets** (top of Splats page): **Points** (default), **Mist**, **Watercolor**, **Solid** — apply slider combinations with `setValue()`; touching a slider afterwards clears selection ("Custom" state, saved by `m_applyingPreset`).
+
+### 5.2 Glue Splats (2D region → one cloud, on release)
+
+`commitSplatGlueStroke` (`main_window.cpp`, dispatch in `startNextFrame` when `m_pendingSplatGlue`): the stroke 2D mask (EDT `<= 0`) defines region and bbox.
+- **Contacts** — **pre-stroke** splats (`m_glueBase`) projected onto region, plus ray *front* (`sphereTraceModel`, now splats only).
+- **Sheet (Shepard with camera prior)** — `D(x,y)` over bbox: relaxes to camera plane in void and never goes behind *front* (unilateral constraint).
+- **Sampling** — each pixel takes `sh = max(D(x,y), dFront_i)` (its own ray *front*), with thickness jitter along ray, limited so a stuck splat never sinks behind *front*.
+- `SplatVolume::emitSeeds` + per-splat oracle, as in 5.1.
+
+### 5.3 Frame (`startNextFrame`)
+
+`uploadSplatDirty` (new tail only → staging ring → persistent buffer) → `splat_init.comp` (depth + index) → `splat_sort.comp` (**global bitonic** back-to-front, multi-dispatch, no per-tile cap) → render pass { `drawSplats` (alpha-blend, depth off), sphere, marker, overlay, cursor guide, brush preview, glue guide }. Global sort eliminates per-tile cap and non-deterministic order; re-orders each frame (O(N log²N)).
+
+### 5.4 Eraser (erase by shell, compact on release)
+
+`PlaneRenderer::eraseStamp` (`main_window.cpp`, called per stamp during stroke) reduces **opacity** of splats within a **view-along shell** (`src/splat_erase.hpp`, Qt-free):
+- center = cursor ray intersection with frozen **camera-facing** plane at press; axis is **view direction** in model space (into scene, opposite plane normal `modelInv·(0,0,1)`) — same march as Smooth;
+- `R = ringPx · worldPerPx(hitDepth,H)` (Size); `depth = Depth · R`;
+- a splat is selected if `lateral ≤ R` and `-frontTol ≤ along ≤ depth` (`along = dot(p−centro, axis)`, positive inward); `frontTol = kEraseFrontTolScale·kCellSize`; `Rbound = sqrt(R² + max(depth,frontTol)²) + frontTol` covers shell;
+- `falloff = (1−t)²(1+2t)`, `t = min(1, lateral/R)` (**lateral distance only**, to not blur at depth boundary);
+- `sp.opacity = max(0, sp.opacity − Force·falloff)`; `kEraseMaxPerStamp` limits number of splats mutated per stamp (silent drop above cap);
+- `syncMirrorDirtyCells` now also syncs `opacity` (besides `pos`).
+
+On **release**, `PlaneRenderer::eraseFinish` calls `SplatLayers::removeCulledActive(kEraseCullEps)`: the **active layer** `SplatVolume` compacts (deletes splats with `opacity ≤ eps`, removes empty buckets, updates `m_count` and **recalculates AABB**) and `relayout()` **rebuilds** composite from surviving buckets, indexed by **emit bucket key** (not `pos`) to preserve `bucket[i] ↔ localIndex[key][i]` pairing. `compositeUploaded = 0` forces full re-upload next frame (tail path of `uploadSplatDirty`). Other layers untouched. If active becomes empty, its AABB invalid and its contribution to `sceneRadiusVisible()` disappears.
+
+---
+
+## 6. Render pipeline (Vulkan)
+
+`PlaneRenderer` manages Vulkan resources; `TriangleWindow` manages input and camera.
+
+### 6.1 Resources (`initResources`)
+
+- **Splats** (`initSplatResources`): persistent SSBO buffer + sort scratch (index/depth) + compute pipelines (init+sort) and graphics + descriptor set.
+- **Active stroke quad** (`tex`): sampled 2D image + LINEAR sampler + alpha-blended, depth off pipeline (Glue 2D preview).
+- **Contrast overlay** (`overlay`), **marker** (`marker`), **orientation gizmo** (`gizmo`), **screen lines** (`line`), **sphere** (`sphere`) — push constants.
+
+### 6.2 Frame cycle
+
+See §5.3. Camera/orbit is same `modelMatrix` (orbit around 3D cursor); framebuffer Y-down (QVulkanWindow clip-correction); near/far derive from camera distance and scene radius (`sceneRadius` = union of AABBs of **visible** layers, via `SplatLayers::sceneRadiusVisible()`).
+
+**Zoom (dolly).** Mouse wheel moves camera +Z (`m_camDist`, multiplicative ~1.1×/notch, with scene-relative clamp: `min = R·1.1 + 0.2`, `max = R·8 + 2`). Splats have **fixed world size** (`fill·refHalfWidth`), so zooming makes them project **larger** by perspective without changing world. Brush keeps **constant screen size** (guides in px) while its **real size (world) scales at 1/zoom** (emission uses `cursorDepth`). Zoom ignored during active gesture (paint, trackball, pan, drag cursor).
+
+---
+
+## 7. UI
+
+- **LayersPanel** (`src/ui/layers_panel.hpp/.cpp`) — at top of right column (above `ContextPanel`): layer list with **visibility checkbox** (eye) and **editable name** (double-click); selecting a row makes it **active**; **+ / − / ▲ / ▼** buttons (add, remove, move up, move down). Panel only emits signals (`addRequested`, `removeRequested`, `visibilityChanged`, `activeChanged`, `renameChanged`, `moveRequested`); `main.cpp` wires them to `TriangleWindow` and re-emits `layersChanged` → `LayersPanel::refresh` (source of truth is renderer). Active layer highlighted; never layerless (≥ 1).
+- **ToolStrip** — tool buttons: **Brush** (`Tool::Splat`), **Flatten** (`Tool::Flatten`), **Smooth** (`Tool::Smooth`) and **Eraser** (`Tool::Erase`, icon `:/icons/eraser.svg`).
+- **ContextPanel** — one page per tool (`QStackedWidget`, index = enum order: `Splat`/`Flatten`/`Smooth`/`Erase`). **Eraser** page has **Size** (`brushSizeChanged`), **Force** (`eraseStrengthChanged`, 0..100 → 0..1, default 100) and **Depth** (`eraseDepthChanged`, 0..100 → 0..1, default 100). **Splats** page additionally has **Glue mode** dropdown ("No glue"/"With glue", default "With glue") at top; sliders **Glue in depth** and **Dilution** inside collapsible **Glue** section, visible only with glue on (expanded by default); followed by remaining splat controls (presets, Size/Color/Hardness/Alpha/Depth/Fill/Density/Flow/Relief) and **Render + Overlay** section (render modes, overlay, Black/White background).
+- **main.cpp** — wires panel signals to window, including `glueModeChanged` → `setGlueMode` and `eraseStrengthChanged`/`eraseDepthChanged` → `setEraseStrength`/`setEraseDepth`; shortcut **Q** (sphere).
+
+---
+
+## 8. Constants
+
+Splat constants live in `src/splat_config.hpp` (spatial cell, cap `kMaxSplats`, tile, `kFlat`, slider defaults, `kSeedStep`; and Eraser: `kEraseStrengthDefault`, `kEraseDepthDefault`, `kEraseCullEps`, `kEraseMaxPerStamp`, `kEraseFrontTolScale`). Hidden SDF oracle constants live in `src/sdf_config.hpp` (`kVoxelSize`, `kHalo`, `kEmpty`, `kBrick`, `kEps`, `kSurfBand`). Shader receives sizes at runtime via UBO.
+
+---
+
+## 9. Gates
+
+Qt-free gates (no Qt, no Vulkan), each exits 0 on success: `splat_volume_gate`, `splat_covariance_gate`, `splat_spray_gate`, `splat_project_gate`, `splat_frame_gate`, `splat_glue_gate`, `splat_seed_gate`, `splat_cover_gate`, `splat_normal_gate`, `splat_sdf_oracle_gate`, `splat_erase_gate` (validates `inShell`/`lateralFalloff` + `removeCulled`), `splat_layers_gate` (validates layer model: single-layer regression, tail append, active-at-end, visibility/rebase, dirty mapping, compaction, global cap, determinism), `project_gate` (validates the `.easy3d` codec: layer/splat/oracle round-trip, byte-identical re-serialization, transactional CRC/version/length rejection, restore), `sdf_region_gate` (validates `stampRegion`, oracle core).
+
+---
+
+## 10. Assumed limits / follow-ups
+
+- Splat size fixed in world (`fill·refHalfWidth`) and `N` per area — number of points scales with zoom, but splat zoom-independent in world; on zoom in (wheel) splats grow by perspective and brush keeps constant screen size (world ∝ 1/zoom).
+- No eviction (fixed cap `kMaxSplats`; live emission + repeated passes exhaust it, with silent drop).
+- IOT not exact (no depth-write; correct via global sort by depth).
+- Hover marker (`updateHover`) traces splats but stays **dormant** (not shown) until hover is wired to splats — out of scope.
+- Dead functions in `sdf_volume.cpp` remain as oracle core (trimming is optional follow-up).
+- Selection/transformation over splats not reimplemented (select-transform SDF was removed with SDF render path).
+- Eraser: **incremental/delta compaction** (today only on release, with full mirror re-upload) and **undo/redo** remain as follow-ups; no exact occlusion (erases along view until depth, not just front surface).
+- Layers: only **flat** layers (no groups/folders); no layer opacity/blend nor duplication. Cap `kMaxSplats` is **global**, so one layer can exhaust others' budget (prototype limitation, consistent with current cap). A visibility/active/reorder change forces a **full composite re-upload** (rare, acceptable in on-demand render). Each layer has its **SDF oracle** (`SdfVolume`): bricks only allocated where painted, but for many heavy layers memory can grow — mitigation is moving to a **shared** oracle that follows active (follow-up). Painting on hidden layer does *auto-show* (documented policy; alternative "block" may be revisited).
+
+---
+
+## 11. Project files (`.easy3d`)
+
+**File → Open… / Save / Save As…** (Ctrl+O / Ctrl+S / Ctrl+Shift+S) round-trips the full editable project: all layers (names, order, visibility, active layer, hidden layers included), every splat, each layer's hidden SDF oracle (`dist`/`color` bricks + merge radius), the advancing splat seed, and all camera/cursor/tool/brush/render/display settings. Window title shows the file name plus `*` when dirty (`TriangleWindow::projectStateChanged`); Open/New/close prompt Save/Discard/Cancel when dirty.
+
+**Format v2** (`src/project_io.hpp/.cpp`, Qt-free, uncompressed): fixed header (magic `E3DPROJ\0`, `formatVersion`, `flags`, `headerSize`, `sectionCount`, `headerCrc32`), then CRC32-protected sections — `1` metadata (layerCount/active/nextLayerId/splatSeed prefix + opaque JSON settings owned by the app layer in `main.cpp`), `2` layer (repeated: UTF-8 name, visibility, 20-float LE splats in `Splat` field order, merge radius, sorted oracle bricks as key + `dist[512]` + `color[512]`), `3` end terminator. Only version 2 is accepted; v1 files are rejected (no migration). All integers/floats are explicit little-endian (never struct dumps); writing is deterministic (splats bucket-by-bucket with cell keys sorted in the app snapshot, bricks sorted by key in the codec), so re-serializing loaded data is byte-identical.
+
+**Load is strict and transactional**: the whole file is validated into temporaries (magic/header CRC, version, section lengths + CRCs, layer/active ranges, global splat cap, duplicate brick keys, finiteness of every float, settings ranges/grid constants) and only swapped in on full success — any error leaves the current project untouched. Restore uses raw APIs, never `SplatSeed` emission (which cannot represent anisotropic scales): `SplatVolume::restoreFromSplats` re-buckets by current position and recomputes the AABB, `SdfVolume::restoreBrick` inserts without dirty-marking and grows bounds from brick coordinates, and `SplatLayers::replaceAll` ends in `relayout()` (composite + `localIndex` rebuild, full GPU re-upload). The app cancels transient stroke/glue state before the swap, applies settings through the existing setters plus signal-blocked `ContextPanel::applySettings`, and refreshes panels via `layersChanged`. Saves are atomic: write/flush a `<target>.tmp` in the target directory, then rename over the destination.
+
+---
+
+## 12. PLY export (3DGS)
+
+**File → Export PLY…** writes the currently visible splats as a single merged standard 3DGS PLY (`point_cloud.ply` convention, `binary_little_endian`, no faces, no `f_rest_*` — the internal model is SH degree 0 only), for external Gaussian-splat viewers. It is not a project save: the project path, dirty state and title are untouched, and the write is atomic (temp file + rename, same as §11 saves). The codec is Qt-free (`src/ply_export.hpp/.cpp`, mirroring `project_io`): explicit little-endian `float32` writes, never struct dumps. Before the file dialog, an options dialog (`src/main.cpp`, session-only — never persisted in the project or `ProjectSettings`, both boxes pre-checked on every open) offers **Bake shading/AO into colour** and **Compensate splat alpha profile**; cancelling either dialog creates no file, and the empty-visible warning still comes first.
+
+**Visible-only semantics**: layers with `visible == true` only, in list order (deliberately not `SplatLayers::composite()`, whose active-last invariant would make the output order depend on the active layer), buckets by sorted cell key within a layer. Splats with `opacity <= splatcfg::kEraseCullEps` (1/255) are dropped — eraser residue not yet compacted is invisible on screen. An empty visible set is refused in the app (warning, no file created); the codec itself emits a valid `element vertex 0` header.
+
+**Field mapping** (internal `Splat` → PLY, all `float`):
+
+Per-splat order inside `serializePly` (on a copy; input untouched): (a) bake colour from the original splat if enabled, (b) profile scale factor if enabled, (c) Rz(180°) always, (d) the writers below (including their clamps/renormalisation).
+
+| PLY property | Source | Transform |
+|---|---|---|
+| `x y z` | `pos[3]` | Rz(180°)·pos = `(−x, −y, z)` |
+| `nx ny nz` | `normal[3]` | Rz(180°)·normal, renormalized; zero vector stays zero |
+| `f_dc_0..2` | `rgb[3]` (or baked `rgb'`) | `(clamp(rgb',0,1) − 0.5) / C0`, `C0 = 0.28209479177387814` (inverse: `rgb = 0.5 + C0·f_dc`; no sRGB conversion) |
+| `opacity` | `opacity` | logit `ln(o/(1−o))`, `o` clamped to `[1e-6, 1−1e-6]` (unchanged by profile compensation) |
+| `scale_0..2` | `scale[3]` | `ln(max(scale_i · factor, 1e-12))`; `factor = 1` when profile compensation is off |
+| `rot_0..3` | `quat[4]` (xyzw) | `quat' = qz180 ⊗ quat`, `qz180(xyzw) = (0,0,1,0)` (i.e. `(−quat.y, quat.x, quat.w, −quat.z)`), reordered to wxyz, renormalized; degenerate → rotated identity `qz180` |
+
+**Orientation — Rz(180°) always (no checkbox)**: SuperSplat expects the standard 3DGS PLY convention (−Y up) and compensates on load with a 180° rotation about Z (`diag(−1,−1,1)`) to match PlayCanvas's +Y-up convention. Exporting easy3D's +Y-up model space verbatim therefore made SuperSplat rotate the scene 180° in-plane (upside down and left–right flipped); flipping only Y would have left X mirrored. The pre-rotation is a proper rotation (det +1) and exactly cancels SuperSplat's load rotation. Accepted trade-off: literal Y-up viewers without the 3DGS convention see the scene rotated 180° in-plane.
+
+**Baked shading (optional, default on)**: easy3D has no shadow map or shadow toggle — its apparent shadows are per-pixel diffuse + baked AO + relief dome + fresnel (`shaders/splat.frag`), and external splat editors render Gaussians unlit, so the shading is baked into colour: `rgb' = rgb · diff · ao` with `diff = kAmbient + (1−kAmbient)·max(dot(N, Lc), 0)` (`splatcfg::kAmbient = 0.35`), `ao = mix(1, clamp(ao_splat,0,1), splatcfg::kAoStrength)`, `N = normalize(normal)` (degenerate → `(0,0,1)`), and `Lc = normalize(0.4, 0.5, 0.8)` — the canonical model-space light (identity-orbit reading of the shader light in `src/main_window.cpp`), deliberately independent of the current orbit, so exported shading may differ slightly from the on-screen shading at export time. Computed **before** Rz(180°) so the colour is rotation-invariant. The relief dome and fresnel are dropped (centre-normal approximation; not representable per-splat) and the current render mode is ignored (always the diffuse formula). With the option off, `rgb' = rgb`.
+
+**Alpha-profile compensation (optional, default on)**: the internal alpha is a plateau+smoothstep over a 3σ quad (`shaders/splat.vert:95`, `shaders/splat.frag:40–42`), not the external Gaussian `exp(−d²/2σ'²)`, so small crisp Points splats read weak/sparse as raw Gaussians (large Mist/Watercolor washes approximate naturally). Matching half-maximum radii gives the uniform per-axis factor `factor(falloff) = 3·(1−e/2) / √(2·ln2)` with `e = mix(0.05, 0.90, clamp(falloff,0,1))` — the shader band, not the `splatcfg::kEdgeSoft*` emission range (≈ 2.43 Solid, 2.27 Points, 1.73 Mist, 1.62 Watercolor) — applied before the `1e-12` log guard. Opacity is unchanged (centre alpha already matches; the wider rim fills the holes). With the option off, scales are verbatim.
+
+**Accepted losses / notes**: relief dome, fresnel, and cast shadows (never existed in easy3D — no shadow data to export) are not representable in standard PLY; `falloff` is still not written as a property (nor are `ao`/`relief`; with the bake on, `ao` is encoded in `f_dc` instead). Worst-case file size at the `2<<20` splat cap is unchanged (~136 MB binary; the profile factor changes scale values, not the vertex count).

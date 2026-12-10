@@ -1,0 +1,50 @@
+#version 450
+
+// Global sort init (no per-tile cap): compute each splat's view-space distance
+// (clip.w) and lay out the sort arrays. Active slots [0,N) get their real index
+// and depth; padding slots [N,P) get index = 0xFFFFFFFF and depth = -inf so they
+// sink to the end of the descending (back-to-front) sort and are never drawn.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer Splats {
+    float splatData[]; // 20 floats per splat
+} splats;
+
+layout(std430, binding = 1) writeonly buffer SortIndex {
+    uint sortIndex[]; // splat index per slot
+} sidx;
+
+layout(std430, binding = 2) writeonly buffer SortDepth {
+    float sortDepth[]; // view depth per slot
+} sdep;
+
+layout(push_constant) uniform PC {
+    mat4 mvp;
+    vec4 params; // x = N, y = P
+};
+
+void main() {
+    const int i = int(gl_GlobalInvocationID.x);
+    const int N = int(params.x + 0.5);
+    const int P = int(params.y + 0.5);
+    if (i >= P)
+        return;
+
+    if (i < N) {
+        const int base = i * 20;
+        vec3 pos = vec3(splats.splatData[base + 0], splats.splatData[base + 1], splats.splatData[base + 2]);
+        vec4 clip = mvp * vec4(pos, 1.0);
+        if (clip.w <= 1e-4) {
+            // Behind the camera: cull (treat as padding).
+            sdep.sortDepth[i] = -1.0e30;
+            sidx.sortIndex[i] = 0xFFFFFFFFu;
+        } else {
+            sdep.sortDepth[i] = clip.w; // larger = farther
+            sidx.sortIndex[i] = uint(i);
+        }
+    } else {
+        sdep.sortDepth[i] = -1.0e30;
+        sidx.sortIndex[i] = 0xFFFFFFFFu;
+    }
+}

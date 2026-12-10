@@ -1,0 +1,57 @@
+#version 450
+
+// Global bitonic sort of the splats back-to-front (descending view depth). One
+// (stage k, subpass j) per dispatch; each dispatch performs one compare-swap pass
+// over P = next_pow2(N) slots. Pairs (i, i^j) are disjoint within a pass, so no
+// intra-dispatch races; a memory barrier between dispatches orders the passes.
+// Padding slots carry depth = -inf and sink to the end (drawn last / not at all).
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 1) buffer SortIndex {
+    uint sortIndex[];
+} sidx;
+
+layout(std430, binding = 2) buffer SortDepth {
+    float sortDepth[];
+} sdep;
+
+layout(push_constant) uniform PC {
+    mat4 mvp;
+    vec4 params; // x = N, y = P, z = k, w = j
+};
+
+void main() {
+    const int i = int(gl_GlobalInvocationID.x);
+    const int P = int(params.y + 0.5);
+    const int k = int(params.z + 0.5);
+    const int j = int(params.w + 0.5);
+    if (i >= P)
+        return;
+
+    const int partner = i ^ j;
+    if (partner <= i)
+        return; // only the lower index of the pair performs the swap
+
+    const bool ascending = (i & k) == 0;
+
+    const float di = sdep.sortDepth[i];
+    const float dp = sdep.sortDepth[partner];
+    const uint xi = sidx.sortIndex[i];
+    const uint xp = sidx.sortIndex[partner];
+
+    // Total order (depth, then index) so equal-depth (coplanar) splats get a
+    // deterministic order regardless of emission order (no per-frame flicker).
+    const bool lt = (di < dp) || (di == dp && xi < xp);
+    const bool gt = (di > dp) || (di == dp && xi > xp);
+    // Canonical bitonic DESCENDING (far-to-near): ascending pass swaps when a<b,
+    // the other pass when a>b.
+    const bool swap = ascending ? lt : gt;
+
+    if (swap) {
+        sdep.sortDepth[i] = dp;
+        sdep.sortDepth[partner] = di;
+        sidx.sortIndex[i] = xp;
+        sidx.sortIndex[partner] = xi;
+    }
+}

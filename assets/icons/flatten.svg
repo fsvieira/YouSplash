@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <path d="M4 27 H28" stroke="#93C5FD" stroke-width="2.5" stroke-linecap="round" />
+  <path d="M4 25.5 H28" stroke="#2D3748" stroke-width="1.6" stroke-linecap="round" />
+  <g stroke="#94A3B8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <line x1="6.5" y1="15" x2="6.5" y2="19.5" />
+    <polyline points="4.8,18 6.5,19.8 8.2,18" />
+    <line x1="4.8" y1="22" x2="8.2" y2="22" />
+    <line x1="25.5" y1="15" x2="25.5" y2="19.5" />
+    <polyline points="23.8,18 25.5,19.8 27.2,18" />
+    <line x1="23.8" y1="22" x2="27.2" y2="22" />
+  </g>
+  <g transform="rotate(40 16 15)">
+    <path d="M13.5 3.5 C13.5 2 18.5 2 18.5 3.5 L19 10.5 H13 Z" fill="#FB7185" stroke="#2D3748" stroke-width="1.8" stroke-linejoin="round" />
+    <line x1="15.2" y1="4.5" x2="15.2" y2="8.5" stroke="#FDA4AF" stroke-width="1.5" stroke-linecap="round" />
+    <rect x="13" y="10.5" width="6" height="2.8" rx="0.8" fill="#94A3B8" stroke="#2D3748" stroke-width="1.8" stroke-linejoin="round" />
+    <path d="M13.8 13.3 H18.2 L21.5 17.5 L20 24.5 H12 L10.5 17.5 Z" fill="#CBD5E1" stroke="#2D3748" stroke-width="1.8" stroke-linejoin="round" />
+    <path d="M12.2 22 H19.8 L20 24.5 H12 Z" fill="#F8FAFC" />
+    <path d="M13.8 13.3 H18.2 L21.5 17.5 L20 24.5 H12 L10.5 17.5 Z" fill="none" stroke="#2D3748" stroke-width="1.8" stroke-linejoin="round" />
+  </g>
+</svg>
