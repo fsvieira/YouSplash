@@ -9,5 +9,6 @@
     <file alias="render_matcap_nocolor.svg">../../assets/icons/render_matcap_nocolor.svg</file>
     <file alias="overlay.svg">../../assets/icons/overlay.svg</file>
     <file alias="chevron.svg">../../assets/icons/chevron.svg</file>
+    <file alias="yousplash.png">../../packaging/icons/yousplash.png</file>
   </qresource>
 </RCC>

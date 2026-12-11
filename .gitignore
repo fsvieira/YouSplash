@@ -1,5 +1,8 @@
 build/
 build-win/
+build-linux/
+.cache/
+AppDir/
 dist/
 
 # Agent workspace / tooling

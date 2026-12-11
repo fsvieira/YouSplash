@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=YouSplash
+GenericName=3D painting playground
+GenericName[pt]=Espaço de pintura 3D
+Exec=yousplash
+Icon=yousplash
+Categories=Graphics;3DGraphics;Qt;
+Terminal=false

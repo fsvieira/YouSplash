@@ -21,6 +21,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QIcon>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -358,6 +359,11 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    // Identity: executable/desktop/icon share the `yousplash` basename so
+    // Wayland docks and taskbars group the window with the .desktop entry.
+    app.setApplicationName(QStringLiteral("yousplash"));
+    app.setDesktopFileName(QStringLiteral("yousplash.desktop"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/yousplash.png")));
 
 #ifdef YOUSPLASH_PORTABLE
     // Portable build: resolve the relative shader dir next to the executable,

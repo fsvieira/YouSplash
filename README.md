@@ -29,8 +29,9 @@ with your hand — immediate, imperfect and alive.
   camera, and tool settings (**Ctrl+O / Ctrl+S / Ctrl+Shift+S**).
 - **PLY export** — export the visible layers as a standard binary 3DGS PLY
   for external Gaussian-splat viewers.
-- **Portable Windows build** — a self-contained folder with `yousplash.exe`,
-  the Qt runtime and pre-compiled shaders (see below).
+- **Portable builds** — a self-contained Windows folder/zip (`yousplash.exe`,
+  the Qt runtime, pre-compiled shaders) and a Linux AppImage, published
+  together in each GitHub Release (see below).
 
 ## Build & run
 
@@ -61,20 +62,44 @@ cmake --build build
 
 Requires a running X11/Wayland session and a Vulkan ICD.
 
+### Linux (AppImage)
+
+Release builds ship `yousplash-<version>-linux-x86_64.AppImage` in the GitHub
+Release. It bundles the Qt runtime and the pre-compiled shaders, but not the
+Vulkan loader/ICD — the target system must provide `libvulkan1` and a Vulkan
+driver (e.g. Mesa, including the lavapipe software driver), plus an
+X11/Wayland session.
+
+```bash
+chmod +x yousplash-<version>-linux-x86_64.AppImage
+./yousplash-<version>-linux-x86_64.AppImage
+```
+
+Where FUSE/`libfuse2` is unavailable (common in containers), run it with
+`--appimage-extract-and-run` instead. To build the AppImage locally, see
+[`packaging/README.md`](packaging/README.md).
+
 ### Windows (portable, cross-compiled from Linux)
 
 Produces `dist/yousplash-win64/` with `yousplash.exe`, the Qt6 runtime, the
-pre-compiled shaders, and the licence texts (`licenses/`, `NOTICE`). Needs
-`podman` (or `docker`) and `glslangValidator` on the host:
+pre-compiled shaders, and the licence texts (`licenses/`, `NOTICE`), plus
+`dist/yousplash-<version>-windows-x64.zip` for releases. Needs `podman`
+(default) or `docker` (`ENGINE=docker`) and `glslangValidator` on the host:
 
 ```bash
 sudo apt install glslang-tools
 ./cross/build.sh
 ```
 
-Ship the whole `dist/yousplash-win64/` folder to Windows and run `yousplash.exe`.
-`vulkan-1.dll` is not bundled — it comes with the GPU driver on any
-Vulkan-capable machine. See `cross/README.md` for details.
+Ship the whole `dist/yousplash-win64/` folder (or the zip) to Windows and run
+`yousplash.exe`. `vulkan-1.dll` is not bundled — it comes with the GPU driver
+on any Vulkan-capable machine. See `cross/README.md` for details.
+
+Each GitHub Release carries both artefacts —
+`yousplash-<version>-windows-x64.zip` and
+`yousplash-<version>-linux-x86_64.AppImage` — plus a `SHA256SUMS` file,
+built by `.github/workflows/release.yml` on a `vX.Y.Z` tag push (a manual
+`workflow_dispatch` run only uploads the artefacts, without publishing).
 
 ## Controls
 
@@ -155,6 +180,7 @@ See `ARCH.md` §9 for what each one validates.
 - [`ARCH.md`](ARCH.md) — technical details: rendering pipeline, data model,
   `.yousplash` file format, and PLY export.
 - [`cross/README.md`](cross/README.md) — the Windows portable build.
+- [`packaging/README.md`](packaging/README.md) — the Linux AppImage build.
 
 ## Known limits
 

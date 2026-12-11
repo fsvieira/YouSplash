@@ -9,7 +9,8 @@ dynamically as separate DLLs, never static-linked).
 
 ## Requirements (host)
 
-- `podman` (rootless is fine) or `docker`
+- `podman` (default, rootless is fine) or `docker` — select with
+  `ENGINE=docker ./cross/build.sh` (auto-detected otherwise)
 - `glslangValidator` on the host (`sudo apt install glslang-tools`) — used to
   pre-compile the shaders to portable SPIR-V
 - ~2 GB disk for the container image (stored under the container graph root)
@@ -60,13 +61,17 @@ app exits with `Failed to create Vulkan instance`.
 
 ## Rebuild cleanly
 
-`./cross/build.sh` wipes `build-win/` and `dist/` at the start and restores host
-ownership at the end (via a trap, so it also runs if a build step fails), so
-repeated runs need no manual cleanup.
+`./cross/build.sh` wipes `build-win/`, `dist/yousplash-win64/` and
+`dist/yousplash-*-windows-x64.zip` at the start (only its own outputs — a
+Linux AppImage in `dist/` is left alone) and restores host ownership at the
+end (via a trap, so it also runs if a build step fails), so repeated runs need
+no manual cleanup. It finishes by zipping the folder as
+`dist/yousplash-<version>-windows-x64.zip` (version from `CMakeLists.txt`),
+the asset published in the GitHub Release alongside the Linux AppImage.
 
 If an interrupted run ever leaves files you cannot delete, wipe them through the
 container:
 
 ```bash
-podman run --rm -v "$PWD:/src:rw" yousplash-win-cross bash -lc 'rm -rf /src/build-win /src/dist'
+podman run --rm -v "$PWD:/src:rw" yousplash-win-cross bash -lc 'rm -rf /src/build-win /src/dist/yousplash-win64'
 ```
