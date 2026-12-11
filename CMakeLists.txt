@@ -210,6 +210,13 @@ target_include_directories(splat_frame_gate PRIVATE src)
 add_executable(splat_glue_gate tests/splat_glue_gate.cpp)
 target_include_directories(splat_glue_gate PRIVATE src)
 
+# Trackball gate: the Qt-free constant trackball radius (src/projection.hpp,
+# trackballRadiusWorld) — reference anchor at camDist=3, zoom-invariant angular
+# size (no scene input by construction), the 0.8*camera-to-pivot safety clamp
+# and the degenerate-distance floor; header-only, no Qt/Vulkan.
+add_executable(trackball_gate tests/trackball_gate.cpp)
+target_include_directories(trackball_gate PRIVATE src)
+
 # Splat seed gate: the advancing emission seed threaded through the Qt-free
 # rejection sampler (splatglue::sampleRegion) — same seed -> identical set,
 # different seed -> different set (repeated passes reshuffle and fill in).

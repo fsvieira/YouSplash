@@ -14,6 +14,33 @@
 
 #include "sdf.hpp"
 
+#include <algorithm>
+
+// Default / reference camera distance (zoom = 1.0). The wheel dollies camDist
+// around this value; painting sizes the brush from the actual cursor depth, so
+// the brush's world size scales as 1/zoom while its screen size stays constant.
+// Also the fallback paint depth when no stroke plane is armed.
+inline constexpr float kRefCamDist = 3.0f;
+
+// Trackball (navigation sphere) reference radius at kRefCamDist: today's
+// empty-scene minimum, kept as the single tuning knob for rotation feel.
+inline constexpr float kTrackballRefRadius = 0.5f;
+
+// Canonical trackball radius in world units: a constant reference radius scaled
+// by camDist (so the ball's angular size, and thus degrees-per-pixel of a
+// right-drag, is zoom-invariant), independent of the scene size by construction
+// (no scene input). Safety-clamped to 0.8 * camToPivotDist so the camera stays
+// strictly outside the sphere (a larger ball would engulf the camera and
+// spherePick would grab the far shell, inverting the world); floored at 1e-3
+// so a degenerate pivot-on-camera distance never yields a zero/NaN radius.
+inline float trackballRadiusWorld(float camDist, float camToPivotDist) {
+    float r = kTrackballRefRadius * camDist / kRefCamDist;
+    r = std::min(r, 0.8f * camToPivotDist);
+    if (!(r >= 1e-3f))
+        r = 1e-3f;
+    return r;
+}
+
 // Camera/model frame for the 2D<->3D projection. `model` is the column-major 4x4
 // model matrix (rotation + translation, no scale).
 struct ViewFrame {

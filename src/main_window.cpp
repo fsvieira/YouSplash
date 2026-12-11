@@ -2,6 +2,7 @@
 #include "debug_log.hpp"
 #include "mask.hpp"
 #include "math.hpp"
+#include "projection.hpp"
 #include "splat_glue.hpp"
 #include "splat_modifier.hpp"
 #include "splat_oracle.hpp"
@@ -36,12 +37,9 @@ static const float kFovDeg = 45.0f;
 // Fixed world-space thickness of an extruded stroke plank.
 static const float kThickness = 0.02f;
 
-// Default / reference camera distance (zoom = 1.0). The wheel dollies m_camDist
-// around this value; the splat emitters size the brush from the actual cursor depth
-// (cursorDepth), so the brush's WORLD size scales as 1/zoom while its screen size
-// stays constant. kRefCamDist is the fallback paint depth when no stroke plane is
-// armed (legacy non-splat path only).
-static const float kRefCamDist = 3.0f;
+// kRefCamDist (the reference camera distance / fallback paint depth) lives in
+// projection.hpp alongside the trackball radius helper, so the app and the
+// standalone gates share one definition.
 
 // Glue mode (Draw) commit-time post-process. The contact set is sphere-traced
 // under the stroke samples; the fitted plane is the tangent patch where the paint
@@ -2445,25 +2443,21 @@ float PlaneRenderer::sceneRadius() const
 
 float PlaneRenderer::sphereRadius() const
 {
-    // Keep the camera strictly outside the sphere: if the scene is large / zoomed
-    // in (or the pivot panned near the camera), sceneRadius can exceed the camera
-    // distance and the ball would engulf the camera. spherePick would then grab the
-    // far (back) shell, which reads as the world "inverting" on a tiny drag. Clamp to
-    // 80% of the camera-to-center distance so the near (visible) shell is always the
-    // one picked. Never force a minimum that would put the camera back inside.
+    // Constant reference radius scaled by camDist (see trackballRadiusWorld in
+    // projection.hpp): independent of sceneRadius(), so the trackball's
+    // degrees-per-pixel does not slow down as splats are added, and identical
+    // for picking, the drawn sphere and the hover marker. The helper keeps the
+    // camera strictly outside the sphere (clamp to 80% of the camera-to-pivot
+    // distance): with the pivot panned very close to the camera a larger ball
+    // would engulf it and spherePick would grab the far (back) shell, which
+    // reads as the world "inverting" on a tiny drag.
     const QVector3D C = m_window->cursorWorld();
     const float camDist = m_window->camDist();
     const float dx = C.x();
     const float dy = C.y();
     const float dz = camDist - C.z();
     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-    float maxR = d * 0.8f;
-    if (maxR < 1e-3f)
-        maxR = 1e-3f;
-    float r = std::max(sceneRadius(), 0.5f);
-    if (r > maxR)
-        r = maxR;
-    return r;
+    return trackballRadiusWorld(camDist, d);
 }
 
 void PlaneRenderer::setStrokePlane(const QVector3D &p0, const QVector3D &p1, const QVector3D &p2,
@@ -4991,7 +4985,11 @@ bool TriangleWindow::spherePick(const QPointF &devicePx, QVector3D &u) const
     const QSize sz = swapChainImageSize();
     if (sz.isEmpty())
         return false;
-    const float R = (m_renderer ? m_renderer->sphereRadius() : 0.5f) * (m_camDist / kRefCamDist);
+    // The picked radius is sphereRadius() itself (already camDist-scaled and
+    // safety-clamped); the no-renderer fallback uses the same formula with the
+    // pivot assumed at the origin (camera-to-pivot distance == camDist).
+    const float R = m_renderer ? m_renderer->sphereRadius()
+                               : trackballRadiusWorld(m_camDist, std::fabs(m_camDist));
     const QVector3D C = cursorWorld();
     const QVector3D camWorld(0.0f, 0.0f, m_camDist);
 

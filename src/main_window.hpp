@@ -151,7 +151,9 @@ public:
     void clearAll();
     // Rotation-invariant radius of the drawn scene's bounding box, or 0 when empty.
     float sceneRadius() const;
-    // Navigation-sphere radius: sceneRadius() with a safety minimum (empty scene).
+    // Navigation-sphere / trackball radius in world units: the constant
+    // reference radius scaled by camDist (scene-independent, safety-clamped to
+    // 0.8x the camera-to-pivot distance; see trackballRadiusWorld).
     float sphereRadius() const;
 
     // Sphere-trace the cursor against the splat cloud to update the hover marker.
