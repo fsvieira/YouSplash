@@ -87,7 +87,7 @@ QByteArray buildProjectMetadataJson(const TriangleWindow &window, const ProjectD
     root[QStringLiteral("cursor")] = floatArray3(cursor.x(), cursor.y(), cursor.z());
     root[QStringLiteral("sphereVisible")] = window.sphereVisible();
     root[QStringLiteral("tool")] = int(window.tool());
-    root[QStringLiteral("glueMode")] = window.glueMode();
+    root[QStringLiteral("glueKind")] = int(window.glueKind());
 
     const QColor c = window.brushColor();
     QJsonObject brush;
@@ -249,8 +249,22 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
     if (!getNumber(QStringLiteral("tool"), num) || !isIntegral(num) || !inRange(num, 0, 3))
         return fail("tool is out of range");
     s.tool = int(num);
-    if (!getBool(QStringLiteral("glueMode"), s.glueMode))
-        return fail("glue mode is invalid");
+    // Glue kind: new files carry the int enum "glueKind" (0..2). Legacy files
+    // carry the bool "glueMode" (true -> Classic, false -> NoGlue); a file
+    // with neither key defaults to Classic.
+    if (!root.value(QStringLiteral("glueKind")).isUndefined()) {
+        if (!getNumber(QStringLiteral("glueKind"), num) || !isIntegral(num) ||
+            !inRange(num, 0, 2))
+            return fail("glue mode is invalid");
+        s.glueKind = int(num);
+    } else if (!root.value(QStringLiteral("glueMode")).isUndefined()) {
+        bool legacyGlue = false;
+        if (!getBool(QStringLiteral("glueMode"), legacyGlue))
+            return fail("glue mode is invalid");
+        s.glueKind = legacyGlue ? int(GlueKind::Classic) : int(GlueKind::NoGlue);
+    } else {
+        s.glueKind = int(GlueKind::Classic);
+    }
 
     const QJsonValue brushVal = root.value(QStringLiteral("brush"));
     if (!brushVal.isObject())
@@ -422,7 +436,7 @@ int main(int argc, char *argv[])
     QObject::connect(contextPanel, &ContextPanel::splatReliefChanged,
                      window, &TriangleWindow::setSplatRelief);
     QObject::connect(contextPanel, &ContextPanel::splatGlueChanged,
-                     window, &TriangleWindow::setGlueMode);
+                     window, &TriangleWindow::setSplatGlueStrength);
     QObject::connect(contextPanel, &ContextPanel::splatDilutionChanged,
                      window, &TriangleWindow::setSplatDilution);
     QObject::connect(contextPanel, &ContextPanel::flattenStrengthChanged,
@@ -436,7 +450,7 @@ int main(int argc, char *argv[])
     QObject::connect(contextPanel, &ContextPanel::eraseDepthChanged,
                      window, &TriangleWindow::setEraseDepth);
     QObject::connect(contextPanel, &ContextPanel::glueModeChanged,
-                     window, &TriangleWindow::setGlueMode);
+                     window, &TriangleWindow::setGlueKind);
     QObject::connect(contextPanel, &ContextPanel::renderModeChanged,
                      window, &TriangleWindow::setRenderMode);
     QObject::connect(contextPanel, &ContextPanel::overlayToggled,

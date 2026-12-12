@@ -445,6 +445,222 @@ int main() {
         }
     }
 
+    // --- 8. Tape field (film: seed / reach / accept / reject / bridge) ------
+    // The second glue algorithm: dense zones seed a film that propagates
+    // geodesically through the stroke mask, decays to Dcam over the reach,
+    // resets at accepted front candidates, and passes in front of isolated
+    // behind candidates (rejected + bridge-classified for fill sampling).
+    std::printf("--- tape field (D(x,y): film seed / reach / accept / reject / bridge) ---\n");
+    {
+        const int R = 32;
+        const splatglue::BBox bb{0, 0, 31, 31};
+        auto idx = [R](int i, int j) { return size_t(j) * size_t(R) + size_t(i); };
+        auto setRect = [&](std::vector<float> &F, std::vector<uint8_t> &cm, std::vector<uint8_t> &sm,
+                           int i0, int i1, int j0, int j1, float v) {
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i) {
+                    F[idx(i, j)] = v;
+                    cm[idx(i, j)] = 1;
+                    sm[idx(i, j)] = 1;
+                }
+        };
+        const size_t nGrid = size_t(R) * size_t(R);
+
+        // (a) No seed: a sub-threshold contact component only -> Dcam everywhere.
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
+            setRect(F, cm, sm, 10, 11, 10, 11, 0.8f); // 4 cells << footprint threshold
+            splatglue::TapeField f;
+            f.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f);
+            bool ok = true;
+            for (int j = 0; j < R; ++j)
+                for (int i = 0; i < R; ++i)
+                    if (std::fabs(f.cellDepth(i, j) - 0.5f) > 1e-4f)
+                        ok = false;
+            CHECK(ok, "tape: no seed -> D == Dcam everywhere");
+            CHECK(f.seedCount() == 0 && f.rejected() == 0, "tape: no seed -> nothing seeded/rejected");
+        }
+
+        // (b) Uniform seed plane reproduced inside the zone, decaying to Dcam
+        //     beyond the reach; a sloped seed plane is fitted and extrapolated.
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
+            setRect(F, cm, sm, 4, 15, 10, 21, 0.5f); // 144 cells > 1.5 * pi*4^2 (~75)
+            splatglue::TapeField f;
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            CHECK(f.seedCount() == 1, "tape: dense zone seeds exactly once");
+            CHECK(std::fabs(f.cellDepth(10, 16) - 0.5f) < 1e-3f,
+                  "tape: seed zone reproduces its plane");
+            const float nearTail = f.cellDepth(20, 16); // s=5 of reach 12
+            CHECK(nearTail > 0.2f && nearTail < 0.5f, "tape: tail decays toward Dcam within reach");
+            CHECK(std::fabs(f.cellDepth(30, 16)) < 1e-4f, "tape: beyond reach -> Dcam");
+
+            // Sloped plane D = 0.30 + 0.004*x fitted over the seed zone.
+            std::vector<float> F2(nGrid, 0.0f);
+            std::vector<uint8_t> cm2(nGrid, 0), sm2(nGrid, 1);
+            for (int j = 10; j <= 21; ++j)
+                for (int i = 4; i <= 15; ++i) {
+                    F2[idx(i, j)] = 0.30f + 0.004f * float(i);
+                    cm2[idx(i, j)] = 1;
+                    sm2[idx(i, j)] = 1;
+                }
+            splatglue::TapeField f2;
+            f2.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            CHECK(std::fabs(f2.cellDepth(10, 16) - 0.34f) < 0.01f,
+                  "tape: sloped seed plane reproduced inside the zone");
+            const float slopeTail = f2.cellDepth(20, 16); // extrapolated 0.38, decayed
+            CHECK(slopeTail > 0.15f && slopeTail < 0.38f, "tape: sloped plane extrapolates into the tail");
+        }
+
+        // (c) Front candidate accepted: s resets at the candidate, so the tail
+        //     beyond it keeps the anchor depth instead of the seed's decay.
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
+            setRect(F, cm, sm, 2, 13, 10, 21, 0.5f);
+            // Isolated front candidate cluster (a brush-tolerance contact disk
+            // rasterises to a small cluster, not a single cell).
+            setRect(F, cm, sm, 19, 21, 14, 18, 0.5f);
+            splatglue::TapeField f;
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            CHECK(f.accepted() >= 1 && f.rejected() == 0, "tape: front candidate accepted");
+            CHECK(f.isAnchorCell(20, 16), "tape: accepted candidate is an anchor cell");
+            CHECK(f.cellDepth(24, 16) > 0.35f,
+                  "tape: acceptance resets the decay distance (s=0 at candidate)");
+        }
+
+        // (d) Behind candidate rejected (bridge, field stays ahead of its F);
+        //     a candidate inside the touch tolerance is accepted instead.
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
+            setRect(F, cm, sm, 2, 13, 10, 21, 0.5f);
+            setRect(F, cm, sm, 16, 16, 16, 16, -0.5f); // isolated behind candidate
+            splatglue::TapeField f;
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            CHECK(f.rejected() == 1 && f.accepted() == 0, "tape: behind candidate rejected");
+            CHECK(f.isBridgeCell(16, 16), "tape: rejected candidate is bridge-classified");
+            CHECK(f.cellDepth(16, 16) > 0.3f && f.cellDepth(16, 16) > F[idx(16, 16)],
+                  "tape: rejected cell keeps the extrapolated film depth (never pulled behind)");
+
+            std::vector<float> F2(nGrid, 0.0f);
+            std::vector<uint8_t> cm2(nGrid, 0), sm2(nGrid, 1);
+            setRect(F2, cm2, sm2, 2, 13, 10, 21, 0.5f);
+            setRect(F2, cm2, sm2, 16, 16, 16, 16, 0.47f); // Dpred - 0.03, within touchTol 0.05
+            splatglue::TapeField f2;
+            f2.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            CHECK(f2.accepted() == 1 && f2.rejected() == 0,
+                  "tape: candidate within touch tolerance accepted");
+        }
+
+        // (e) Two dense seed zones in one mask component anchor independently,
+        //     with a Dcam valley beyond reach from both; deterministic seam.
+        {
+            const int R2 = 96;
+            const splatglue::BBox bb2{0, 0, 95, 95};
+            const size_t n2 = size_t(R2) * size_t(R2);
+            auto idx2 = [R2](int i, int j) { return size_t(j) * size_t(R2) + size_t(i); };
+            std::vector<float> F(n2, 0.0f);
+            std::vector<uint8_t> cm(n2, 0), sm(n2, 1);
+            for (int j = 40; j <= 59; ++j)
+                for (int i = 2; i <= 21; ++i) {
+                    F[idx2(i, j)] = 0.6f;
+                    cm[idx2(i, j)] = 1;
+                }
+            for (int j = 40; j <= 59; ++j)
+                for (int i = 74; i <= 93; ++i) {
+                    F[idx2(i, j)] = 0.2f;
+                    cm[idx2(i, j)] = 1;
+                }
+            splatglue::TapeField a, b;
+            a.build(F, cm, sm, bb2, 0.0f, 4.0f, 10.0f, 0.05f);
+            b.build(F, cm, sm, bb2, 0.0f, 4.0f, 10.0f, 0.05f);
+            CHECK(a.seedCount() == 2, "tape: two dense zones seed independently");
+            CHECK(std::fabs(a.cellDepth(10, 50) - 0.6f) < 1e-3f, "tape: left zone anchors at its depth");
+            CHECK(std::fabs(a.cellDepth(85, 50) - 0.2f) < 1e-3f, "tape: right zone anchors at its depth");
+            CHECK(std::fabs(a.cellDepth(48, 50)) < 1e-4f,
+                  "tape: valley beyond reach from both seeds -> Dcam");
+            bool same = a.gridSize() == b.gridSize();
+            for (int j = 0; j < R2 && same; ++j)
+                for (int i = 0; i < R2 && same; ++i)
+                    same = a.cellDepth(i, j) == b.cellDepth(i, j) && a.cellClass(i, j) == b.cellClass(i, j);
+            CHECK(same, "tape: identical inputs -> identical field and classification");
+        }
+
+        // (f) U-shaped mask: propagation follows the mask path around the U
+        //     instead of leaking through the bbox background (the notch stays
+        //     Dcam even though it is a few cells from the seed in Euclidean
+        //     terms, and the far arm top stays Dcam beyond the geodesic reach).
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 0);
+            for (int j = 4; j <= 27; ++j)
+                for (int i = 4; i <= 7; ++i)
+                    sm[idx(i, j)] = 1; // left arm
+            for (int j = 24; j <= 27; ++j)
+                for (int i = 4; i <= 27; ++i)
+                    sm[idx(i, j)] = 1; // bottom
+            for (int j = 4; j <= 27; ++j)
+                for (int i = 24; i <= 27; ++i)
+                    sm[idx(i, j)] = 1; // right arm
+            setRect(F, cm, sm, 4, 7, 4, 11, 0.5f); // seed at the top of the left arm
+            splatglue::TapeField f;
+            f.build(F, cm, sm, bb, 0.0f, 1.0f, 32.0f, 0.05f); // small tol: arm is 4 cells wide
+            CHECK(f.seedCount() == 1, "tape U: arm-top zone seeds");
+            CHECK(f.cellClass(15, 8) == splatglue::TapeCellClass::Outside &&
+                      std::fabs(f.cellDepth(15, 8)) < 1e-6f,
+                  "tape U: bbox-background notch stays Dcam (no leak)");
+            CHECK(f.cellDepth(15, 25) > 0.02f, "tape U: film reaches the bottom along the mask path");
+            CHECK(std::fabs(f.cellDepth(25, 5)) < 0.01f,
+                  "tape U: far arm top beyond geodesic reach -> Dcam");
+        }
+
+        // (g) Bridge-fill sampler: points only inside bridge ∩ mask, bounded,
+        //     deterministic; budget scales with bridge area.
+        {
+            const int w = 32, h = 32;
+            std::vector<uint8_t> rgba(size_t(w) * size_t(h) * 4, 0);
+            for (int y = 10; y <= 21; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const size_t p = (size_t(y) * size_t(w) + size_t(x)) * 4;
+                    rgba[p + 3] = 255;
+                }
+            const std::vector<float> edt = mask::signedDistanceField(rgba.data(), w, h, 0);
+            std::vector<uint8_t> sm;
+            splatglue::rasterizeStrokeMask(edt.data(), w, h, bb, R, sm);
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0);
+            setRect(F, cm, sm, 2, 13, 10, 21, 0.5f);
+            setRect(F, cm, sm, 15, 17, 15, 17, -0.5f); // small behind cluster -> bridge cells
+            splatglue::TapeField f;
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            CHECK(f.rejected() == 9, "tape bridge: behind cluster cells rejected");
+            CHECK(f.bridgeCells() == 9 && f.bridgeAreaPx2() > 0.0f, "tape bridge: area accounted");
+
+            std::vector<splatglue::Pt2> pts, pts2;
+            const int got = splatglue::sampleTapeBridge(edt.data(), w, h, bb, f, 20, 777, 200000, pts);
+            CHECK(got > 0 && got <= 20, "tape bridge: sampler bounded by N");
+            bool allBridge = true;
+            for (const splatglue::Pt2 &p : pts) {
+                const int ix = int(p.x), iy = int(p.y);
+                if (ix < 0 || iy < 0 || ix >= w || iy >= h ||
+                    edt[size_t(iy) * size_t(w) + size_t(ix)] > 0.0f || !f.bridgeAtPixel(p.x, p.y))
+                    allBridge = false;
+            }
+            CHECK(allBridge, "tape bridge: every point inside bridge ∩ mask");
+            splatglue::sampleTapeBridge(edt.data(), w, h, bb, f, 20, 777, 200000, pts2);
+            bool same = pts.size() == pts2.size();
+            for (size_t i = 0; same && i < pts.size(); ++i)
+                same = pts[i].x == pts2[i].x && pts[i].y == pts2[i].y;
+            CHECK(same, "tape bridge: identical inputs -> identical fill points");
+            CHECK(splatglue::tapeBridgeFillBudget(2500.0f, 10.0f) == 25,
+                  "tape bridge: budget = bridge area / spacing^2");
+            CHECK(splatglue::tapeBridgeFillBudget(0.0f, 10.0f) == 0, "tape bridge: no bridge -> no budget");
+        }
+    }
+
     if (g_fail == 0) {
         std::printf("splat_glue_gate: PASS\n");
         return 0;

@@ -32,6 +32,14 @@ enum class RenderMode { Splat, MatCapColor, MatCapNoColor, Unlit };
 // the screen-space gizmo geometry helpers stay well-formed).
 enum class GizmoMode { Move, Rotate, Scale };
 
+// Glue algorithm selection (Splats tool): NoGlue = live emission per stamp;
+// Classic = deferred commit with the variational DepthField (default);
+// Film = deferred commit with the TapeField film propagation. Classic and Film
+// both keep the deferred-stroke lifecycle (TriangleWindow::m_glueMode) and
+// differ only in the commit-time field construction.
+enum class GlueKind { NoGlue = 0, Classic = 1, Film = 2 };
+Q_DECLARE_METATYPE(GlueKind)
+
 // App-owned project settings serialized as the metadata JSON in a `.yousplash`
 // file (see src/project_io.hpp). Plain values so the JSON (de)serialization in
 // main.cpp, TriangleWindow::applyProjectData and ContextPanel::applySettings
@@ -44,7 +52,7 @@ struct ProjectSettings {
     float cursor[3] = {0.0f, 0.0f, 0.0f};
     bool sphereVisible = false;
     int tool = 0; // TriangleWindow::Tool
-    bool glueMode = true;
+    int glueKind = int(GlueKind::Classic); // GlueKind; legacy bool glueMode migrates in main.cpp
     int colorR = 255, colorG = 0, colorB = 0, colorA = 255;
     int brushRadius = 8;
     float hardness = 0.7f;
@@ -180,8 +188,13 @@ public:
     void setSplatFlow(float f) { m_splatFlow = f; }
     // Splat relief (Relevo slider 0..1): per-dab dome amount, baked per splat at emission.
     void setSplatRelief(float r) { m_splatRelief = r; }
-    // SplatGlue glue reach ("Cola em profundidade", 1/mu); 1.0 = neutral.
+    // SplatGlue glue reach ("Cola em profundidade"): classic = 1/mu scale,
+    // film = reach-distance scale; 1.0 = neutral in both modes.
     void setSplatGlueStrength(float s) { m_splatGlueStrength = s > 0.1f ? s : 0.1f; }
+    // SplatGlue algorithm flag: true builds a TapeField (film) at commit,
+    // false keeps the classic DepthField byte-for-byte.
+    void setGlueFilm(bool film) { m_glueFilm = film; }
+    bool glueFilm() const { return m_glueFilm; }
     // SplatGlue dilution: sink depth (0 = stack on top, 1 = densify).
     void setSplatDilution(float d) { m_splatDilution = d > 0.0f ? d : 0.0f; }
     // Advancing emission seed: each stamp/stroke takes the next value so repeated
@@ -380,7 +393,8 @@ private:
     float m_splatFill = splatcfg::kFillDefault; // Preenchimento: r = fill * refHalfWidth
     float m_splatFlow = splatcfg::kFlowDefault; // Fluxo: per-dab opacity
     float m_splatRelief = splatcfg::kReliefDefault; // Relevo: brush value baked per splat at emission
-    float m_splatGlueStrength = 1.0f; // SplatGlue glue reach (1/mu); 1 = neutral
+    float m_splatGlueStrength = 1.0f; // SplatGlue glue reach (classic 1/mu, film reach scale); 1 = neutral
+    bool m_glueFilm = false; // SplatGlue algorithm: false = classic DepthField, true = TapeField film
     float m_splatDilution = splatcfg::kDilutionDefault; // SplatGlue dilution (sink depth)
     uint32_t m_splatSeed = 0x9E3779B9u; // advancing emission seed (reshuffles passes)
     bool m_bgWhite = true;         // background clear color (white default)
@@ -572,7 +586,13 @@ public:
     void setActiveLayer(int index);
 
     void setTool(Tool t);
+    void setGlueKind(GlueKind kind);
+    // Legacy bool form: true = deferred classic glue, false = no glue.
     void setGlueMode(bool on);
+    GlueKind glueKind() const { return m_glueKind; }
+    bool filmGlue() const { return m_glueKind == GlueKind::Film; }
+    // True for both deferred glue algorithms (classic and film): drives the
+    // press/move/release/hover stroke lifecycle exactly as before.
     bool glueMode() const { return m_glueMode; }
 
     // --- Value accessors (project snapshot; symmetric with the setters)------
@@ -750,9 +770,10 @@ private:
     float m_splatFill = splatcfg::kFillDefault; // splat fill (Preenchimento)
     float m_splatFlow = splatcfg::kFlowDefault; // per-dab opacity (Fluxo)
     float m_splatRelief = splatcfg::kReliefDefault; // brush value baked per splat at emission (Relevo)
-    float m_splatGlueStrength = 1.0f; // SplatGlue glue reach (1/mu); 1 = neutral
+    float m_splatGlueStrength = 1.0f; // SplatGlue glue reach (classic 1/mu, film reach scale); 1 = neutral
     float m_splatDilution = splatcfg::kDilutionDefault; // SplatGlue dilution (sink depth)
     bool m_bgWhite = true;         // background clear color (white default)
+    GlueKind m_glueKind = GlueKind::Classic; // selected glue algorithm (mirrors m_glueMode)
 
     QQuaternion m_rotation;
 
@@ -761,8 +782,10 @@ private:
     QVector3D m_pan;
 
     Tool m_tool = Tool::Splat;
-    // Glue mode: true = deferred 2D stroke with commit on release (Cola Splats);
-    // false = live emission per stamp (Splat). Default = true (glue on).
+    // Glue mode: true = deferred 2D stroke with commit on release (classic or
+    // film, selected by m_glueKind); false = live emission per stamp (Splat).
+    // Default = true (classic glue on). Kept as the lifecycle flag so the
+    // press/move/release/hover checks are untouched by the film addition.
     bool m_glueMode = true;
 
     // Single-cursor state (model space). Persists across tool changes and is not

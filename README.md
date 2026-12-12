@@ -109,7 +109,8 @@ Português** (labels below are the Portuguese ones).
 - **Left mouse button** — use the active tool on the **active layer**.
   With the **Brush** (**Pincel**), paint splats: in **Modo cola → Com cola**
   (default) the stroke is committed on release and glued to the existing
-  surface; in **Sem cola** paint is emitted live during the drag. **Flatten**
+  surface, as in **Com cola (película)** (film glue, see Modo cola below);
+  in **Sem cola** paint is emitted live during the drag. **Flatten**
   (**Aplanar**) moves existing splats toward a local plane, **Smooth**
   (**Suavizar**) pulls them toward their neighbours' plane (**Preenchimento**
   > 0 also adds splats in sparse areas), and **Eraser** (**Borracha**) fades
@@ -148,8 +149,15 @@ Português** (labels below are the Portuguese ones).
 - **Relevo** — per-dab surface-normal dome baked into each splat (0 = flat disk
   shading the mass face, >0 = rounded paint dab). Applies to new dabs only:
   moving it afterwards does not re-shade existing paint.
-- **Modo cola** — **Sem cola** (live) / **Com cola** (glue, default). In glue
-  mode, **Cola em profundidade** sets the glue reach (1.0 = neutral) and
+- **Modo cola** — **Sem cola** (live) / **Com cola** (classic glue, default) /
+  **Com cola (película)** (film glue). In the classic glue the stroke depth
+  field relaxes smoothly to the camera plane in empty space. In film glue the
+  paint stretches like a tape from each dense contact zone through the drawn
+  stroke, relaxes to the camera plane after the reach distance, passes in
+  front of isolated points that lie behind that surface (filling those
+  bridges with extra splats), and glues again at each separate dense zone.
+  In glue modes, **Cola em profundidade** sets the glue reach (1.0 = neutral:
+  classic scales the field reach, film scales the tape reach distance) and
   **Diluição** controls how much new paint sinks into existing mass instead
   of growing the silhouette. Glue snaps to every visible layer with **⌖** on
   (hit surface) while still painting only on the active layer — e.g. turn

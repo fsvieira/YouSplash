@@ -161,20 +161,22 @@ ContextPanel::ContextPanel(QWidget *parent)
     });
     splatLayout->addWidget(m_reliefSlider);
 
-    // Glue mode: "No glue" / "With glue", default "With glue". Toggling shows/hides
-    // the "Glue" section and notifies the window via glueModeChanged.
+    // Glue mode: "No glue" / "With glue" (classic) / "With glue (film)",
+    // default classic. Changing it shows/hides the "Glue" section (visible for
+    // both glue kinds) and notifies the window via glueModeChanged.
     m_glueModeLabel = new QLabel(tr("Glue mode"), splatPage);
     splatLayout->addWidget(m_glueModeLabel);
     m_glueModeCombo = new QComboBox(splatPage);
-    m_glueModeCombo->addItem(tr("No glue"), false);
-    m_glueModeCombo->addItem(tr("With glue"), true);
+    m_glueModeCombo->addItem(tr("No glue"), int(GlueKind::NoGlue));
+    m_glueModeCombo->addItem(tr("With glue"), int(GlueKind::Classic));
+    m_glueModeCombo->addItem(tr("With glue (film)"), int(GlueKind::Film));
     m_glueModeCombo->setCurrentIndex(1);
     connect(m_glueModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this] {
-        bool on = m_glueModeCombo->itemData(m_glueModeCombo->currentIndex()).toBool();
-        emit glueModeChanged(on);
+        const int kind = m_glueModeCombo->itemData(m_glueModeCombo->currentIndex()).toInt();
+        emit glueModeChanged(GlueKind(kind));
         if (m_glueSection)
-            m_glueSection->setVisible(on);
+            m_glueSection->setVisible(kind != int(GlueKind::NoGlue));
     });
     splatLayout->addWidget(m_glueModeCombo);
 
@@ -190,7 +192,7 @@ ContextPanel::ContextPanel(QWidget *parent)
     m_glueSlider->setRange(0, 200);
     m_glueSlider->setValue(100);
     m_glueSlider->setToolTip(tr(
-        "Glue reach (glue mode): high = keeps volume near surface longer; low = returns quickly to camera plane."));
+        "Glue reach: classic = keeps volume near surface longer; film = reach distance from last anchor before relaxing to camera plane. Low returns quickly to camera plane."));
     connect(m_glueSlider, &QSlider::valueChanged, this, [this](int v) {
         emit splatGlueChanged(v / 100.0f); // 0..200 -> 0..2 (100 = neutral)
     });
@@ -566,10 +568,11 @@ void ContextPanel::applySettings(const ProjectSettings &s)
     setSlider(m_dilutionSlider, pct(s.dilution));
     if (m_glueModeCombo) {
         const QSignalBlocker blocker(m_glueModeCombo);
-        m_glueModeCombo->setCurrentIndex(s.glueMode ? 1 : 0);
+        const int kind = std::max(int(GlueKind::NoGlue), std::min(int(GlueKind::Film), s.glueKind));
+        m_glueModeCombo->setCurrentIndex(kind); // combo order matches GlueKind values
     }
     if (m_glueSection)
-        m_glueSection->setVisible(s.glueMode);
+        m_glueSection->setVisible(s.glueKind != int(GlueKind::NoGlue));
 
     // Flatten / Smooth / Erase pages.
     setSlider(m_flattenStrengthSlider, pct(s.flattenStrength));
@@ -647,9 +650,10 @@ void ContextPanel::retranslateUi()
     // Glue mode combo items.
     m_glueModeCombo->setItemText(0, tr("No glue"));
     m_glueModeCombo->setItemText(1, tr("With glue"));
+    m_glueModeCombo->setItemText(2, tr("With glue (film)"));
 
     // Glue slider tooltips.
-    m_glueSlider->setToolTip(tr("Glue reach (glue mode): high = keeps volume near surface longer; low = returns quickly to camera plane."));
+    m_glueSlider->setToolTip(tr("Glue reach: classic = keeps volume near surface longer; film = reach distance from last anchor before relaxing to camera plane. Low returns quickly to camera plane."));
     m_dilutionSlider->setToolTip(tr("Glue dilution: 0 = stacks on top (current); high = sinks and densifies existing instead of growing silhouette."));
 
     // Collapsible sections.
