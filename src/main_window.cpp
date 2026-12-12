@@ -2939,6 +2939,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // relax every void part of the stroke to a view-parallel plane through
     // the press hover point, wherever the stroke actually travelled.
     const float filmDcam = cameraPlaneD;
+    // The camera centre's own D along nView: the film membrane is solved in
+    // inverse axial depth 1/(filmCamD - D) so the sheet stretches straight
+    // between contact zones in 3D perspective instead of bowing slack
+    // between them (straight head-on, bent from any other angle).
+    const float filmCamD =
+        QVector3D::dotProduct(modelInv.map(QVector3D(0.0f, 0.0f, camDist)), nView);
     if (m_gluePlaneValid) {
         priorD = m_gluePlaneD;
         // Classic injects the midpoint contact unconditionally (unchanged):
@@ -2988,7 +2994,8 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     if (m_glueFilm) {
         // Film algorithm: planar patches grown from dense contact zones,
         // kept to select trustworthy supports, then an elastic membrane
-        // pinned at those supports over the stroke mask (see TapeField).
+        // pinned at those supports over the stroke mask, solved in inverse
+        // axial depth so connections stretch straight in 3D (see TapeField).
         // The slider scales the reach distance here instead of 1/mu
         // (eligibility + tail pull); the touch
         // tolerance derives from the voxel size and the new-splat radius
@@ -3010,7 +3017,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         tapeReachPx = std::max(0.0f, m_splatGlueStrength) * splatglue::kTapeReachNeutralRadii *
                       brushTolPx;
         tapeField.build(fieldF, fieldMask, strokeMask, bb, filmDcam, brushTolPx, tapeReachPx,
-                        tapeTouchTol);
+                        tapeTouchTol, filmCamD);
     } else {
         // "Cola em profundidade" scales 1/mu: m_splatGlueStrength > 1 -> smaller mu ->
         // longer reach; 1.0 is the plan default (mu = kGlueCamWeight).

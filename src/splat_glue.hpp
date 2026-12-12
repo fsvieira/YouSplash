@@ -437,20 +437,32 @@ private:
 //   2. Eligibility: per patch-support geodesic distances through the mask;
 //      a patch is eligible within its reach or on a geodesic span between
 //      two supports (different patches, or distinct clusters of one merged
-//      patch). Eligibility only gates the camera-plane tail pull and the
+//      patch). Span geometry uses hole-filled support entities (jitter
+//      perforations must not shatter a support into fragments) and a
+//      pitch-scaled span tolerance, without which spans vanish on
+//      anisotropic grids and mid-gap cells fall to the cursor plane.
+//      Eligibility only gates the camera-plane tail pull and the
 //      cell classification — no plane is ever extrapolated into the field.
 //      Patch planes survive solely as the merge-coincidence test of stage 1.
 //   3. Elastic mesh: a slope-limited harmonic membrane over mask cells
 //      only, initialised at Dcam and relaxed by alternating-direction
-//      Gauss-Seidel sweeps. Patch-support cells attract the membrane to
-//      their own contact depth F (pin weight) and are clamped D >= F, so
-//      the mesh descends to a surface behind the cursor plane and never
-//      falls behind a support; a camera-plane pull applies only in
-//      non-eligible tails (never on spans, so gaps cannot dip to Dcam);
-//      non-support candidates are slope-limited against their neighbours,
-//      so the gap between two contact zones becomes the straight ruled
-//      surface joining them instead of a front-plane plateau. Contact-free
-//      span cells are the bridge cells the bridge-fill sampler draws from.
+//      Gauss-Seidel sweeps. The membrane is solved in the inverse axial
+//      depth W = 1/(camD - D) (camD = the camera centre's D along the view
+//      normal; see build's camD parameter): under perspective projection a
+//      straight 3D segment or plane is affine in W over the screen, so a
+//      W-harmonic connection between two contact zones is stretched
+//      straight from A to B in 3D — a D-harmonic one would bow off the
+//      segment (slack in perspective, however straight it looks head-on).
+//      Patch-support cells attract the membrane to their own contact
+//      depth F (pin weight) and are clamped D >= F, so the mesh descends
+//      to a surface behind the cursor plane and never falls behind a
+//      support; a camera-plane pull applies only in non-eligible tails
+//      (never on spans, so gaps cannot dip to Dcam); non-support
+//      candidates are slope-limited against their neighbours (in D
+//      units), so the gap between two contact zones becomes the straight
+//      ruled surface joining them instead of a front-plane plateau or a
+//      slack bow. Contact-free span cells are the bridge cells the
+//      bridge-fill sampler draws from.
 //
 // Tunables (house style: named constexpr here, tuned via the gate):
 //   * kTapePatchMinAreaFrac — patch support-area threshold as a multiple of
@@ -634,14 +646,20 @@ inline void rasterizeStrokeMask(const float *edt, int w, int h, const BBox &bb, 
 // rasterizeContacts at the same R), the stroke mask downsampled to the grid
 // (rasterizeStrokeMask), the bbox, the scalar camera-plane prior Dcam, the
 // brush screen tolerance (px, for the patch-area threshold), the film reach
-// (px) and the contact touch tolerance (world depth units; the caller derives
-// it from voxel/splat scales). With no supported patches the field is Dcam
+// (px), the contact touch tolerance (world depth units; the caller derives
+// it from voxel/splat scales) and camD — the camera centre's own D along
+// the view normal (dot(cameraCentre, nView)). The membrane is solved in
+// inverse axial depth W = 1/(camD - D) so connections come out straight
+// in 3D under perspective (see stage 3 above); camD = +inf (the default)
+// or any contact/Dcam reaching the camera's axial plane falls back to
+// solving in D directly. With no supported patches the field is Dcam
 // everywhere (the classic void case) and every contact is shadowed.
 class TapeField {
 public:
     void build(const std::vector<float> &F, const std::vector<uint8_t> &contactMask,
                const std::vector<uint8_t> &strokeMask, const BBox &bb, float Dcam, float brushTolPx,
-               float reachPx, float touchTol) {
+               float reachPx, float touchTol,
+               float camD = std::numeric_limits<float>::infinity()) {
         bb_ = bb;
         patchCount_ = 0;
         shadowedCount_ = 0;
@@ -1141,21 +1159,70 @@ public:
 
         // 3. Support entities: 4-connected clusters of each patch's support
         //    (a merged patch may own several clusters separated by gaps).
+        //    For span geometry only, the support is first hole-filled: a
+        //    mask cell with >= 3 same-patch support neighbours joins that
+        //    patch's entity set (iterated to a fixed point, bounded). Real
+        //    rasterised supports are perforated by residual holes where
+        //    jittered contacts missed the growth tolerance; without this
+        //    the entity set shatters into fragments whose nearest-cell
+        //    offsets silently break the span test below (the mid-gap then
+        //    falls to the tail pull / cursor plane). Filled cells are NOT
+        //    pins — isSupport above still governs pinning/clamping; they
+        //    only source the geodesic distances. A >= 3-of-4 rule cannot
+        //    grow across a genuine gap (a frontier cell has at most 2
+        //    neighbours on one side), so distinct clusters stay distinct.
         struct Entity {
             int patch = -1;
             std::vector<int> cells;
         };
         std::vector<Entity> entities;
         {
+            std::vector<int> entityPatch = supportPatch;
+            for (int pass = 0; pass < 16; ++pass) {
+                bool changed = false;
+                for (int j = 0; j < R_; ++j) {
+                    for (int i = 0; i < R_; ++i) {
+                        const size_t c = cellIdx(i, j);
+                        if (!strokeMask[c] || entityPatch[c] >= 0)
+                            continue;
+                        int nbPatch[4];
+                        int cnt = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            const int ni = i + ndx[k], nj = j + ndy[k];
+                            if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
+                                continue;
+                            nbPatch[cnt++] = entityPatch[cellIdx(ni, nj)];
+                        }
+                        for (int t = 0; t < cnt; ++t) {
+                            const int pi = nbPatch[t];
+                            if (pi < 0)
+                                continue;
+                            int same = 0;
+                            for (int u = 0; u < cnt; ++u)
+                                if (nbPatch[u] == pi)
+                                    ++same;
+                            if (same >= 3) {
+                                entityPatch[c] = pi;
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!changed)
+                    break;
+            }
             std::vector<char> seen(n, 0);
-            for (size_t pi = 0; pi < patches.size(); ++pi) {
-                for (int startCell : patches[pi].cells) {
-                    if (seen[size_t(startCell)])
+            for (int j = 0; j < R_; ++j) {
+                for (int i = 0; i < R_; ++i) {
+                    const size_t startCell = cellIdx(i, j);
+                    const int pi = entityPatch[startCell];
+                    if (pi < 0 || seen[startCell])
                         continue;
                     Entity e;
-                    e.patch = int(pi);
-                    std::vector<int> stack{startCell};
-                    seen[size_t(startCell)] = 1;
+                    e.patch = pi;
+                    std::vector<int> stack{int(startCell)};
+                    seen[startCell] = 1;
                     while (!stack.empty()) {
                         const int cur = stack.back();
                         stack.pop_back();
@@ -1166,7 +1233,7 @@ public:
                             if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
                                 continue;
                             const size_t nc = cellIdx(ni, nj);
-                            if (!seen[nc] && supportPatch[nc] == int(pi)) {
+                            if (!seen[nc] && entityPatch[nc] == pi) {
                                 seen[nc] = 1;
                                 stack.push_back(int(nc));
                             }
@@ -1281,7 +1348,15 @@ public:
                     const float db = entDist[size_t(b)][c];
                     if (!std::isfinite(da) || !std::isfinite(db))
                         return false;
-                    const float tolSpan = 1e-3f + 1e-4f * pd;
+                    // Pitch-scaled slack: the nearest entity cells to a gap
+                    // cell need not be the geometrically aligned pair (a
+                    // one-cell detour in the coarse grid direction costs
+                    // ~2*pitchMax px of da+db-pd), which on anisotropic app
+                    // grids (long thin bbox, pitchMax >> pitchMin) is orders
+                    // of magnitude above a relative tolerance — the old
+                    // 1e-4*pd term silently disabled spans there and mid-gap
+                    // cells fell to the cursor-plane tail pull.
+                    const float tolSpan = 1e-3f + 1e-4f * pd + 2.0f * pitchMax;
                     if (da + db > pd + tolSpan)
                         return false;
                     span = true;
@@ -1350,20 +1425,42 @@ public:
         // 6. Elastic membrane: Gauss-Seidel relaxation over mask cells only
         //    (outside-mask neighbours excluded, so nothing leaks through the
         //    bbox background), in place with the sweep direction alternating
-        //    per pass for symmetry. The membrane candidate averages the
-        //    latest in-mask neighbours; a camera-plane pull (muTail) is
-        //    weighted in only in tails (0 on eligible cells and spans, so
-        //    gaps cannot dip to Dcam); a patch-support cell additionally
-        //    attracts toward its own contact depth F with kTapePinWeight —
-        //    an attraction, not only the D >= F clamp after it, so the mesh
-        //    also descends to a surface sitting behind the cursor plane.
+        //    per pass for symmetry. The solve variable is the inverse axial
+        //    depth W = 1/(camD - D) (stage 3: straight in screen W is
+        //    straight in 3D); with camD = +inf, or any contact/Dcam reaching
+        //    the camera's axial plane, W degenerates to D itself. The
+        //    membrane candidate averages the latest in-mask neighbours; a
+        //    camera-plane pull (muTail) is weighted in only in tails (0 on
+        //    eligible cells and spans, so gaps cannot dip to Dcam); a
+        //    patch-support cell additionally attracts toward its own contact
+        //    depth F with kTapePinWeight — an attraction, not only the
+        //    D >= F clamp after it (W >= W_F, W increasing in D), so the
+        //    mesh also descends to a surface behind the cursor plane.
         //    Non-support candidates are slope-limited to within maxStep of
-        //    their neighbours' current depth range, so gap surfaces stay
-        //    straight ramps between contact zones and cannot spike; support
-        //    cells are exempt after pinning/clamping, so a real step between
-        //    pinned supports stays sharp. Unassigned contacts get no
-        //    attraction and no clamp here — the commit's per-sample front
-        //    clamp remains their guarantee.
+        //    their neighbours' current depth range (applied in D units via
+        //    the W extremes), so gap surfaces stay straight ramps between
+        //    contact zones and cannot spike; support cells are exempt after
+        //    pinning/clamping, so a real step between pinned supports stays
+        //    sharp. Unassigned contacts get no attraction and no clamp
+        //    here — the commit's per-sample front clamp remains their
+        //    guarantee.
+        bool perspective = std::isfinite(camD);
+        if (perspective) {
+            float dMax = Dcam;
+            for (size_t c = 0; c < n; ++c)
+                if (contactInMask[c])
+                    dMax = std::max(dMax, F[c]);
+            if (!(camD - dMax > 1e-3f))
+                perspective = false;
+        }
+        auto toW = [&](float D) { return perspective ? 1.0f / (camD - D) : D; };
+        auto fromW = [&](float W) { return perspective ? camD - 1.0f / W : W; };
+        const float wCam = toW(Dcam);
+        std::vector<float> Wgrid(n, wCam);
+        std::vector<float> wPin(n, 0.0f);
+        for (size_t c = 0; c < n; ++c)
+            if (isSupport[c])
+                wPin[c] = toW(F[c]);
         const float maxStep = kTapeElasticStepMul * tolGrow;
         for (int it = 0; it < kTapeRelaxIters; ++it) {
             const bool forward = (it % 2) == 0;
@@ -1376,7 +1473,7 @@ public:
                         continue;
                     float sum = 0.0f;
                     int deg = 0;
-                    float nMin = kInf, nMax = -kInf;
+                    float wMin = kInf, wMax = -kInf;
                     for (int k = 0; k < 4; ++k) {
                         const int ni = i + ndx[k], nj = j + ndy[k];
                         if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
@@ -1384,27 +1481,37 @@ public:
                         const size_t nc = cellIdx(ni, nj);
                         if (!strokeMask[nc])
                             continue;
-                        const float nv = D_[nc];
+                        const float nv = Wgrid[nc];
                         sum += nv;
                         ++deg;
-                        nMin = std::min(nMin, nv);
-                        nMax = std::max(nMax, nv);
+                        wMin = std::min(wMin, nv);
+                        wMax = std::max(wMax, nv);
                     }
                     const float pin = isSupport[c] ? kTapePinWeight : 0.0f;
                     const float denom = float(deg) + muTail[c] + pin;
-                    float candidate = D_[c];
+                    float candidate = Wgrid[c];
                     if (denom > 0.0f) {
-                        candidate = (sum + muTail[c] * Dcam + pin * F[c]) / denom;
+                        candidate = (sum + muTail[c] * wCam + pin * wPin[c]) / denom;
                     }
-                    if (!isSupport[c] && deg > 0) {
-                        candidate = std::max(nMin - maxStep, std::min(candidate, nMax + maxStep));
+                    if (isSupport[c]) {
+                        candidate = std::max(candidate, wPin[c]);
+                    } else if (deg > 0) {
+                        // Slope limit in D units: W increases with D, so the
+                        // neighbours' D range comes from the W extremes.
+                        float candD = fromW(candidate);
+                        candD = std::max(fromW(wMin) - maxStep,
+                                         std::min(candD, fromW(wMax) + maxStep));
+                        if (perspective)
+                            candD = std::min(candD, camD - 1e-3f);
+                        candidate = toW(candD);
                     }
-                    if (isSupport[c])
-                        candidate = std::max(candidate, F[c]);
-                    D_[c] = candidate;
+                    Wgrid[c] = candidate;
                 }
             }
         }
+        for (size_t c = 0; c < n; ++c)
+            if (strokeMask[c])
+                D_[c] = fromW(Wgrid[c]);
         stats(Dcam);
     }
 

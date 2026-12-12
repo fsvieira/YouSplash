@@ -446,7 +446,7 @@ int main() {
     }
 
     // --- 8. Tape field (film: patches / elastic mesh / spans) -------
-    // Plan "glue-film-elastic-mesh" cases (1)-(13): planar patches grown
+    // Plan "glue-film-elastic-mesh" cases (1)-(15): planar patches grown
     // from dense contact zones (sparse contacts are shadowed inliers
     // only, kept purely to select supports), eligibility/ spans from
     // geodesic distances, and the elastic membrane (support-pinned,
@@ -494,8 +494,8 @@ int main() {
             setRect(F, cm, sm, 10, 11, 10, 11, 0.8f); // 4 cells << footprint threshold
             setCell(F, cm, 24, 6, 0.9f);               // one isolated contact
             splatglue::TapeField f, f2;
-            f.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f);
-            f2.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f, 3.0f);
             bool ok = true;
             for (int j = 0; j < R; ++j)
                 for (int i = 0; i < R; ++i)
@@ -518,7 +518,7 @@ int main() {
             std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
             setRect(F, cm, sm, 4, 15, 10, 21, 0.5f); // 144 cells > 1.5 * pi*4^2 (~75)
             splatglue::TapeField f;
-            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 1 && f.shadowedCount() == 0, "tape: dense zone forms one patch");
             CHECK(std::fabs(f.cellDepth(10, 16) - 0.5f) < 1e-3f && f.isAnchorCell(10, 16),
                   "tape: patch plane reproduced at the support");
@@ -538,8 +538,8 @@ int main() {
                     sm2[idx(i, j)] = 1;
                 }
             splatglue::TapeField f2, f2b;
-            f2.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f);
-            f2b.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            f2.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
+            f2b.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
             CHECK(std::fabs(f2.cellDepth(10, 16) - 0.34f) < 0.005f,
                   "tape: sloped patch plane reproduced inside the zone");
             const float slopeTail = f2.cellDepth(20, 16); // (plane extrapolation would be 0.38)
@@ -560,8 +560,8 @@ int main() {
             setRect(F, cm, sm, 2, 29, 8, 11, 0.5f);  // first parallel line
             setRect(F, cm, sm, 2, 29, 22, 25, 0.5f); // second parallel line
             splatglue::TapeField f, f2;
-            f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f);
-            f2.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 1 && f.shadowedCount() == 0,
                   "tape lines: coplanar strips merge into one patch");
             CHECK(std::fabs(f.cellDepth(16, 9) - 0.5f) < 1e-3f &&
@@ -571,7 +571,7 @@ int main() {
                       std::fabs(f.cellDepth(16, 17) - 0.5f) < 0.02f,
                   "tape lines: gap stays on the connecting plane (no Dcam dip)");
             CHECK(f.isSpanCell(16, 16) && f.isBridgeCell(16, 16) && f.spanCells() >= 280 &&
-                      f.bridgeCells() == 280,
+                      f.bridgeCells() == 304, // pitch-scaled span tolerance widens the corridor by 2 cols/side
                   "tape lines: gap cells are contact-free span (bridge) cells");
             CHECK(f.classAtPixel(16.0f, 16.0f) == splatglue::TapeCellClass::Bridge &&
                       f.classAtPixel(16.0f, 9.0f) == splatglue::TapeCellClass::Anchor &&
@@ -614,14 +614,15 @@ int main() {
                     cm[idx2(i, j)] = 1;
                 }
             splatglue::TapeField a, b;
-            a.build(F, cm, sm, bb2, 0.0f, 4.0f, 10.0f, 0.05f);
-            b.build(F, cm, sm, bb2, 0.0f, 4.0f, 10.0f, 0.05f);
+            a.build(F, cm, sm, bb2, 0.0f, 4.0f, 10.0f, 0.05f, 3.0f);
+            b.build(F, cm, sm, bb2, 0.0f, 4.0f, 10.0f, 0.05f, 3.0f);
             CHECK(a.patchCount() == 2, "tape: two dense zones form two patches");
             CHECK(std::fabs(a.cellDepth(10, 50) - 0.6f) < 1e-3f, "tape: front zone anchors at its depth");
             CHECK(std::fabs(a.cellDepth(85, 50) - 0.2f) < 0.005f,
                   "tape: behind zone anchors at its own depth");
-            // Linear ramp 0.6 (i=21) -> 0.2 (i=74): quarter i=35 ≈ 0.494,
-            // mid i=48 ≈ 0.396, three-quarter i=61 ≈ 0.298.
+            // Perspective-straight ramp 0.6 (i=21) -> 0.2 (i=74) (linear in
+            // inverse axial depth, camD = 3): quarter i=35 ≈ 0.51,
+            // mid i=48 ≈ 0.42, three-quarter i=61 ≈ 0.31.
             const float midSpan = a.cellDepth(48, 50);
             CHECK(midSpan > 0.37f && midSpan < 0.43f && a.isSpanCell(48, 50),
                   "tape: mid-span sits on the linear ramp between the edges (no plateau, no Dcam dip)");
@@ -656,7 +657,7 @@ int main() {
                     cm3[idx2(i, j)] = 1;
                 }
             splatglue::TapeField c;
-            c.build(F3, cm3, sm3, bb2, 0.0f, 4.0f, 10.0f, 0.05f);
+            c.build(F3, cm3, sm3, bb2, 0.0f, 4.0f, 10.0f, 0.05f, 3.0f);
             CHECK(c.patchCount() == 2, "tape: intersecting planes stay separate patches");
             CHECK(std::fabs(c.cellDepth(10, 50) - 0.78f) < 0.005f &&
                       std::fabs(c.cellDepth(85, 50) - 0.77f) < 0.005f,
@@ -688,8 +689,8 @@ int main() {
                     cm[idx(i, j)] = 1;
                 }
             splatglue::TapeField f, f2;
-            f.build(F, cm, sm, bb, 0.0f, 4.0f, 6.0f, 0.05f);
-            f2.build(F, cm, sm, bb, 0.0f, 4.0f, 6.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 6.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, 0.0f, 4.0f, 6.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 2, "tape edge: the kink splits into two plane patches");
             CHECK(std::fabs(f.cellDepth(8, 16) - 0.64f) < 0.01f &&
                       std::fabs(f.cellDepth(12, 16) - 0.56f) < 0.01f,
@@ -722,7 +723,7 @@ int main() {
                     }
                 }
             splatglue::TapeField f;
-            f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 2 && f.shadowedCount() == 0, "tape overlap: front and behind patches");
             CHECK(std::fabs(f.cellDepth(14, 18) - 0.7f) < 1e-3f, "tape overlap: front support at front depth");
             CHECK(std::fabs(f.cellDepth(21, 20) - 0.3f) < 0.03f && f.isAnchorCell(21, 20),
@@ -745,7 +746,7 @@ int main() {
             std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
             setRect(F, cm, sm, 14, 15, 14, 15, 0.5f); // 4 cells * 100px^2 > threshold
             splatglue::TapeField f;
-            f.build(F, cm, sm, bbP, 0.0f, 4.0f, 15.0f, 0.05f);
+            f.build(F, cm, sm, bbP, 0.0f, 4.0f, 15.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 1 && f.shadowedCount() == 0, "tape degenerate: point-like patch");
             CHECK(std::fabs(f.cellDepth(14, 14) - 0.5f) < 1e-3f &&
                       std::fabs(f.cellDepth(15, 15) - 0.5f) < 1e-3f,
@@ -768,7 +769,7 @@ int main() {
                     for (int i = 14; i <= 20; ++i)
                         sme[idx(i, j)] = 1;
                 splatglue::TapeField fe;
-                fe.build(Fe, cme, sme, bbP, 0.0f, 4.0f, 15.0f, 0.05f);
+                fe.build(Fe, cme, sme, bbP, 0.0f, 4.0f, 15.0f, 0.05f, 3.0f);
                 CHECK(fe.patchCount() == 1 && std::fabs(fe.cellDepth(14, 14) - 0.5f) < 1e-3f &&
                           fe.at(135.0f, 140.0f) > 0.45f,
                       "tape degenerate: at() renormalises over in-mask corners at the film edge");
@@ -779,7 +780,7 @@ int main() {
             for (int i = 2; i <= 29; ++i)
                 setCell(F2, cm2, i, 16, 0.30f + 0.005f * float(i)); // 1-cell-wide line
             splatglue::TapeField g;
-            g.build(F2, cm2, sm2, bb, 0.0f, 1.0f, 4.0f, 0.05f);
+            g.build(F2, cm2, sm2, bb, 0.0f, 1.0f, 4.0f, 0.05f, 3.0f);
             CHECK(g.patchCount() == 1 && g.shadowedCount() == 0, "tape degenerate: line-like patch");
             CHECK(std::fabs(g.cellDepth(10, 16) - 0.35f) < 0.005f &&
                       std::fabs(g.cellDepth(20, 16) - 0.40f) < 0.005f &&
@@ -802,7 +803,7 @@ int main() {
             setRect(F, cm, sm, 2, 13, 10, 21, 0.5f);
             setCell(F, cm, 20, 16, -0.5f); // isolated behind point
             splatglue::TapeField f;
-            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 1 && f.shadowedCount() == 1 && f.spanCells() == 0 &&
                       f.bridgeCells() == 0,
                   "tape sparse: behind point creates no patch and no bridge fill");
@@ -816,7 +817,7 @@ int main() {
             setRect(F2, cm2, sm2, 2, 13, 10, 21, 0.5f);
             setCell(F2, cm2, 14, 16, 0.5f); // inlier protrusion on the patch plane
             splatglue::TapeField g;
-            g.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            g.build(F2, cm2, sm2, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
             CHECK(g.patchCount() == 1 && g.shadowedCount() == 0 && g.isAnchorCell(14, 16) &&
                       std::fabs(g.cellDepth(14, 16) - 0.5f) < 1e-3f,
                   "tape sparse: inlier point joins the patch support");
@@ -826,7 +827,7 @@ int main() {
             setRect(F3, cm3, sm3, 2, 13, 10, 21, 0.5f);
             setCell(F3, cm3, 14, 16, 0.47f); // within touchTol (0.05) behind the plane
             splatglue::TapeField h;
-            h.build(F3, cm3, sm3, bb, 0.0f, 4.0f, 12.0f, 0.05f);
+            h.build(F3, cm3, sm3, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
             CHECK(h.shadowedCount() == 0 && h.isAnchorCell(14, 16) && h.cellDepth(14, 16) > 0.45f,
                   "tape sparse: near-plane inlier joins the patch support");
         }
@@ -848,8 +849,8 @@ int main() {
                     sm[idx(i, j)] = 1; // right arm
             setRect(F, cm, sm, 4, 7, 4, 11, 0.5f); // patch at the top of the left arm
             splatglue::TapeField f, f2;
-            f.build(F, cm, sm, bb, 0.0f, 1.0f, 32.0f, 0.05f); // small tol: arm is 4 cells wide
-            f2.build(F, cm, sm, bb, 0.0f, 1.0f, 32.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 1.0f, 32.0f, 0.05f, 3.0f); // small tol: arm is 4 cells wide
+            f2.build(F, cm, sm, bb, 0.0f, 1.0f, 32.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 1 && f.isAnchorCell(5, 8), "tape U: arm-top zone forms the patch");
             CHECK(f.cellClass(15, 8) == splatglue::TapeCellClass::Outside &&
                       std::fabs(f.cellDepth(15, 8)) < 1e-6f,
@@ -876,9 +877,9 @@ int main() {
             setRect(F, cm, sm, 2, 29, 22, 25, 0.5f);
             setCell(F, cm, 16, 16, -0.5f); // shadowed point inside the span
             splatglue::TapeField f;
-            f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f);
-            CHECK(f.patchCount() == 1 && f.shadowedCount() == 1 && f.bridgeCells() == 279 &&
-                      std::fabs(f.bridgeAreaPx2() - 279.0f) < 1e-3f,
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f, 3.0f);
+            CHECK(f.patchCount() == 1 && f.shadowedCount() == 1 && f.bridgeCells() == 303 &&
+                      std::fabs(f.bridgeAreaPx2() - 303.0f) < 1e-3f,
                   "tape bridge: bridge = contact-free span cells (shadowed point excluded)");
             CHECK(f.isSpanCell(16, 16) && !f.isBridgeCell(16, 16) &&
                       std::fabs(f.cellDepth(16, 16) - 0.5f) < 0.02f,
@@ -934,8 +935,8 @@ int main() {
                 std::vector<uint8_t> sm(size_t(R2) * size_t(R2), 1);
                 const float touchTol = std::max(0.05f, splatglue::kTapeContactNoiseFrac * h);
                 splatglue::TapeField f, f2;
-                f.build(F, cm, sm, bb2, 0.0f, tolPx, 12.0f, touchTol);
-                f2.build(F, cm, sm, bb2, 0.0f, tolPx, 12.0f, touchTol);
+                f.build(F, cm, sm, bb2, 0.0f, tolPx, 12.0f, touchTol, 3.0f);
+                f2.build(F, cm, sm, bb2, 0.0f, tolPx, 12.0f, touchTol, 3.0f);
                 int contacts = 0;
                 double err2 = 0.0;
                 for (int j = 24; j <= 71; ++j)
@@ -995,8 +996,8 @@ int main() {
                     cm[idx(i, j)] = 1;
                 }
             splatglue::TapeField f, f2;
-            f.build(F, cm, sm, bb, 0.0f, 1.0f, 4.0f, 0.05f);
-            f2.build(F, cm, sm, bb, 0.0f, 1.0f, 4.0f, 0.05f);
+            f.build(F, cm, sm, bb, 0.0f, 1.0f, 4.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, 0.0f, 1.0f, 4.0f, 0.05f, 3.0f);
             CHECK(f.patchCount() == 2 && f.shadowedCount() == 0,
                   "tape transversal: the two strips form two patches");
             CHECK(std::fabs(f.cellDepth(16, 9) - 0.6f) < 0.005f &&
@@ -1017,6 +1018,116 @@ int main() {
                       f.cellDepth(16, 30) < 0.02f,
                   "tape transversal: tails past the outer strips decay toward Dcam");
             CHECK(fieldsIdentical(f, f2, R), "tape determinism: transversal field identical");
+        }
+
+        // (14) Perspective straightness: the membrane is solved in inverse
+        //      axial depth W = 1/(camD - D) (here the identity camera at
+        //      z = camDist = 3, so D is world z and camD = 3 — passed to
+        //      every build above), under which a straight 3D segment is
+        //      affine over the screen. Centreline points between the two
+        //      different-depth strips must therefore lie ON the 3D segment
+        //      A-B (stretched taut), not bow off it slack as a screen-linear
+        //      D ramp does (mid-gap deviation ≈ 0.085 world units here).
+        {
+            ViewFrame vf;
+            vf.camDist = 3.0f;
+            vf.tanHalfFov = 0.41421356f;
+            vf.aspect = 1.0f;
+            vf.fbW = R;
+            vf.fbH = R;
+            const float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            const sdf::Vec nrm{0.0f, 0.0f, 1.0f};
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 0);
+            for (int j = 0; j < R; ++j)
+                for (int i = 12; i <= 19; ++i)
+                    sm[idx(i, j)] = 1; // vertical transversal band
+            for (int j = 8; j <= 11; ++j)
+                for (int i = 12; i <= 19; ++i) {
+                    F[idx(i, j)] = 0.6f;
+                    cm[idx(i, j)] = 1;
+                }
+            for (int j = 22; j <= 25; ++j)
+                for (int i = 12; i <= 19; ++i) {
+                    F[idx(i, j)] = -0.6f;
+                    cm[idx(i, j)] = 1;
+                }
+            splatglue::TapeField f, f2;
+            f.build(F, cm, sm, bb, -0.9f, 1.0f, 4.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, -0.9f, 1.0f, 4.0f, 0.05f, 3.0f);
+            auto pointAt = [&](int j, sdf::Vec &out) {
+                return maskPointOnPlane(vf, ident, nrm, f.cellDepth(16, j), 16.0f, float(j), out);
+            };
+            sdf::Vec A, B;
+            const bool endsOk = pointAt(11, A) && pointAt(22, B);
+            float worst = 1e30f;
+            if (endsOk) {
+                worst = 0.0f;
+                const float abx = B.x - A.x, aby = B.y - A.y, abz = B.z - A.z;
+                const float len2 = abx * abx + aby * aby + abz * abz;
+                for (int j = 12; j <= 21; ++j) {
+                    sdf::Vec P;
+                    if (!pointAt(j, P))
+                        continue;
+                    float t = ((P.x - A.x) * abx + (P.y - A.y) * aby + (P.z - A.z) * abz) / len2;
+                    t = std::max(0.0f, std::min(1.0f, t));
+                    const float dx = P.x - (A.x + t * abx), dy = P.y - (A.y + t * aby),
+                                dz = P.z - (A.z + t * abz);
+                    worst = std::max(worst, std::sqrt(dx * dx + dy * dy + dz * dz));
+                }
+            }
+            char msg[128];
+            std::snprintf(msg, sizeof(msg),
+                          "tape transversal perspective: centreline on straight 3D A-B (worst deviation %.4f)",
+                          worst);
+            CHECK(endsOk && worst < 0.01f, msg);
+            CHECK(fieldsIdentical(f, f2, R), "tape determinism: perspective field identical");
+        }
+
+        // (15) App-geometry regression (the reported "transversal falls to
+        //      the cursor plane between two parallel lines"): the real
+        //      commit grid is 96x96 over a long thin bbox (pitchY >> pitchX),
+        //      contacts come from jittered splat centres rasterised through
+        //      rasterizeContacts, and the reach (30px) is shorter than half
+        //      the gap — so mid-gap eligibility depends entirely on span
+        //      detection. Jitter perforates the supports and, on this
+        //      anisotropic grid, a one-cell fragment offset dwarfs the old
+        //      relative span tolerance: spans must survive via hole-filled
+        //      entities + pitch-scaled tolerance, or the membrane tails pull
+        //      the mid-gap to Dcam (cursor plane behind both lines).
+        {
+            const int R2 = 96;
+            const splatglue::BBox bbA{380, 200, 420, 600};
+            auto idxA = [R2](int i, int j) { return size_t(j) * size_t(R2) + size_t(i); };
+            std::vector<splatglue::ProjSplat> proj;
+            for (int y = 262; y <= 318; y += 6)
+                for (int x = 300; x <= 500; x += 6) {
+                    const float jit =
+                        (splatglue::hash01(x * 3 + 1, y * 5 + 2) - 0.5f) * 2.0f * 0.04f;
+                    proj.push_back({float(x), float(y), 0.50f + jit, 6.0f});
+                }
+            for (int y = 462; y <= 518; y += 6)
+                for (int x = 300; x <= 500; x += 6) {
+                    const float jit =
+                        (splatglue::hash01(x * 7 + 3, y * 11 + 4) - 0.5f) * 2.0f * 0.04f;
+                    proj.push_back({float(x), float(y), 0.0f + jit, 6.0f});
+                }
+            std::vector<float> F;
+            std::vector<uint8_t> cm;
+            splatglue::rasterizeContacts(proj, bbA, R2, 20.0f, F, cm);
+            std::vector<uint8_t> sm(size_t(R2) * size_t(R2), 1); // transversal band = bbox
+            splatglue::TapeField f, f2;
+            f.build(F, cm, sm, bbA, -0.5f, 20.0f, 30.0f, 0.03f, 3.0f);
+            f2.build(F, cm, sm, bbA, -0.5f, 20.0f, 30.0f, 0.03f, 3.0f);
+            CHECK(f.patchCount() == 2, "tape app-geometry: both trace crossings form patches");
+            CHECK(f.spanCells() > 1000 && f.isSpanCell(48, 45) && f.isBridgeCell(48, 45),
+                  "tape app-geometry: span survives anisotropic pitch + jitter-perforated supports");
+            const float midGap = f.cellDepth(48, 45); // y≈390, halfway between the traces
+            CHECK(midGap > 0.15f && midGap < 0.42f,
+                  "tape app-geometry: mid-gap stays on the connecting ramp, not the cursor plane");
+            CHECK(f.cellDepth(48, 36) > midGap && midGap > f.cellDepth(48, 54),
+                  "tape app-geometry: centreline monotonic between the traces");
+            CHECK(fieldsIdentical(f, f2, R2), "tape determinism: app-geometry field identical");
         }
     }
 
