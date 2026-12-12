@@ -153,12 +153,12 @@ Português** (labels below are the Portuguese ones).
   **Com cola (película)** (film glue). In the classic glue the stroke depth
   field relaxes smoothly to the camera plane in empty space. In film glue the
   paint stretches like a tape: planar patches are found in the dense contact
-  zones and the film is the frontmost of their planes over the drawn stroke,
-  staying on the connecting plane across the contact-free span between one
-  patch and the next (extra splats fill those spans; it only relaxes to the
-  camera plane after the last patch, over the reach distance), passing in
-  front of isolated points that lie behind that surface, and gluing again at
-  each separate patch.
+  zones and the film is an elastic sheet pinned at those patches over the
+  drawn stroke, stretched straight between one contact zone and the next
+  across the contact-free span (extra splats fill those spans; it only
+  relaxes to the camera plane after the last patch, over the reach
+  distance), passing in front of isolated points that lie behind that
+  surface, and gluing again at each separate patch.
   In glue modes, **Cola em profundidade** sets the glue reach (1.0 = neutral:
   classic scales the field reach, film scales the tape reach distance) and
   **Diluição** controls how much new paint sinks into existing mass instead

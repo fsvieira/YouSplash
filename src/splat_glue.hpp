@@ -15,10 +15,11 @@
 //   * DepthField        — the variational depth field D(x,y) solved over the
 //     bbox (Gauss–Seidel + Huber IRLS + the unilateral D >= F constraint).
 //   * TapeField         — the film/tape depth field: planar patches grown
-//     from dense contact zones, a frontmost plane envelope over geodesic
-//     spans between patches, constrained smoothing under support clamps, and
-//     the contact-free span (bridge) classification for fill sampling (same
-//     at()/cellDepth() query API as DepthField).
+//     from dense contact zones (kept purely to select trustworthy supports),
+//     an elastic (slope-limited harmonic) membrane pinned at those supports
+//     over geodesic spans between patches, and the contact-free span
+//     (bridge) classification for fill sampling (same at()/cellDepth() query
+//     API as DepthField).
 //   * clampGlueJitter() — cap the thickness jitter so a stuck sample cannot sink
 //     behind the front.
 // Legacy/utility (kept for reference and gate coverage, no longer used by the
@@ -418,7 +419,7 @@ private:
     int rejected_ = 0;
 };
 
-// --- Tape / film field (plan "glue-film-planes-envelope") -------------------
+// --- Tape / film field (plan "glue-film-elastic-mesh") ----------------------
 // Second glue algorithm beside DepthField: a commit-time film over the
 // completed stroke mask built from planar patches in the contact zones.
 // Sparse contacts are inliers only — an isolated point never seeds a plane.
@@ -433,17 +434,23 @@ private:
 //      only with footprint-scale support area, then merged when their planes
 //      coincide over both supports (coplanar patches become one patch with
 //      several support clusters; intersecting planes never merge).
-//   2. Frontmost envelope: per patch-support geodesic distances through the
-//      mask; a patch is eligible within its reach or on a geodesic span
-//      between two supports (different patches, or distinct clusters of one
-//      merged patch). P(x,y) = max over eligible planes, else Dcam. Spans are
-//      what keep the gap between two crossed contact lines on the connecting
-//      plane even when the gap exceeds the reach.
-//   3. Constrained smoothing: relax the envelope over mask cells only
-//      (membrane term; a camera-plane pull only in non-eligible tails, never
-//      on spans; D >= F clamped only on patch-support cells, so creases round
-//      but supports are preserved). Contact-free span cells are the bridge
-//      cells the bridge-fill sampler draws from.
+//   2. Eligibility: per patch-support geodesic distances through the mask;
+//      a patch is eligible within its reach or on a geodesic span between
+//      two supports (different patches, or distinct clusters of one merged
+//      patch). Eligibility only gates the camera-plane tail pull and the
+//      cell classification — no plane is ever extrapolated into the field.
+//      Patch planes survive solely as the merge-coincidence test of stage 1.
+//   3. Elastic mesh: a slope-limited harmonic membrane over mask cells
+//      only, initialised at Dcam and relaxed by alternating-direction
+//      Gauss-Seidel sweeps. Patch-support cells attract the membrane to
+//      their own contact depth F (pin weight) and are clamped D >= F, so
+//      the mesh descends to a surface behind the cursor plane and never
+//      falls behind a support; a camera-plane pull applies only in
+//      non-eligible tails (never on spans, so gaps cannot dip to Dcam);
+//      non-support candidates are slope-limited against their neighbours,
+//      so the gap between two contact zones becomes the straight ruled
+//      surface joining them instead of a front-plane plateau. Contact-free
+//      span cells are the bridge cells the bridge-fill sampler draws from.
 //
 // Tunables (house style: named constexpr here, tuned via the gate):
 //   * kTapePatchMinAreaFrac — patch support-area threshold as a multiple of
@@ -453,7 +460,7 @@ private:
 //   * kTapeReachNeutralRadii — film reach at glue strength 1.0, in brush
 //     radii (brushTolPx units): reachPx = strength * this * brushTolPx. In
 //     film mode the "Cola em profundidade" slider scales this reach instead
-//     of 1/mu; reach now drives envelope eligibility and the tail-pull ramp.
+//     of 1/mu; reach now drives eligibility and the tail-pull ramp.
 //   * kTapePatchGrowRadiusCells — local window (cells) from which a growth
 //     seed's initial plane is fitted before region growing.
 //   * kTapeMaxPatches — deterministic cap on accepted patches (support area
@@ -463,19 +470,40 @@ private:
 //     supports, in units of the mean cell pitch squared: the gradient along a
 //     poorly supported covariance axis is shrunk toward 0 (a point-like
 //     support collapses to a flat plane through its mean depth).
-//   * kTapeRelaxIters/Blend — constrained-smoothing Jacobi sweeps over mask
-//     cells after the envelope assignment.
+//   * kTapeRelaxIters — fixed Gauss-Seidel sweep count for the elastic
+//     membrane (alternating direction per pass); sized from the gate so a
+//     ~50-cell gap converges to the straight harmonic ramp between its
+//     supports (the low-frequency GS modes of a long channel decay slowly
+//     from the Dcam initialisation — 200 sweeps leaves the mid-gap sagging
+//     well below the ramp).
+//   * kTapePinWeight — support attraction weight: a patch-support cell's
+//     candidate is pulled toward its own contact depth F with this weight
+//     against its membrane/tail terms (plus the D >= F clamp), so supports
+//     hold their depth even when a nearer support sits next door.
+//   * kTapeElasticStepMul — elasticity (slope limit) for non-support cells
+//     as a multiple of the touch tolerance tolGrow (which already carries
+//     the commit's half-thickness noise floor): a candidate may sit at
+//     most this far outside its in-mask neighbours' depth range. Support
+//     cells are exempt after pinning, so real steps stay sharp.
 //   * kTapeTailMuMax — camera-plane pull weight far into a tail (ramping in
 //     beyond the reach); eligible cells (incl. spans) carry weight 0.
 //   * kTapeBridgeFillSpacingFrac — bridge-fill target spacing, as a multiple
 //     of the new splat radius in px (budget helper below).
+//   * kTapeContactNoiseFrac — growth/merge tolerance as a fraction of the
+//     brush half-thickness (the commit folds it into the touch tolerance it
+//     passes): rasterised contacts are existing splat *centres* with
+//     ±halfThick thickness jitter, so plane residuals on real data are a
+//     sizeable fraction of halfThick, not of the splat radius. Without this
+//     floor region growing stalls inside single contact disks.
+inline constexpr float kTapeContactNoiseFrac = 0.75f;
 inline constexpr float kTapePatchMinAreaFrac = 1.5f;
 inline constexpr float kTapeReachNeutralRadii = 6.0f;
 inline constexpr int kTapePatchGrowRadiusCells = 6;
 inline constexpr int kTapeMaxPatches = 32;
 inline constexpr float kTapePatchEigenRegFrac = 1.0f;
-inline constexpr int kTapeRelaxIters = 24;
-inline constexpr float kTapeRelaxBlend = 0.5f;
+inline constexpr int kTapeRelaxIters = 4000;
+inline constexpr float kTapePinWeight = 16.0f;
+inline constexpr float kTapeElasticStepMul = 3.0f;
 inline constexpr float kTapeTailMuMax = 16.0f;
 inline constexpr float kTapeBridgeFillSpacingFrac = 1.0f;
 
@@ -484,10 +512,10 @@ inline constexpr float kTapeBridgeFillSpacingFrac = 1.0f;
 // glue/tape debug log.
 enum class TapeCellClass : uint8_t {
     Outside = 0,   // not inside the stroke mask (impassable, stays Dcam)
-    Unclaimed = 1, // inside the mask but reached by no eligible patch (stays Dcam)
-    Film = 2,      // eligible envelope film (non-support, non-bridge)
-    Anchor = 3,    // patch-support cell (its F clamps the relaxation)
-    Bridge = 4,    // contact-free cell on an inter-support envelope span
+    Unclaimed = 1, // inside the mask but reached by no eligible patch (tail)
+    Film = 2,      // eligible elastic film (non-support, non-bridge)
+    Anchor = 3,    // patch-support cell (its F pins/clamps the membrane)
+    Bridge = 4,    // contact-free cell on an inter-support span
 };
 
 // A local depth plane D(x,y) = a + b*x + c*y in mask pixels.
@@ -599,8 +627,8 @@ inline void rasterizeStrokeMask(const float *edt, int w, int h, const BBox &bb, 
 // bridgeAtPixel()) the bridge-fill sampler and the glue/tape log need.
 // Deterministic: density-ordered extraction with raster tie-breaks, fixed
 // Dijkstra tie-breaks (smallest cumulative geodesic distance, then smallest
-// cell index), and a fixed Jacobi sweep order, so re-committing the same
-// stroke yields the identical field.
+// cell index), and a fixed alternating Gauss-Seidel sweep order, so
+// re-committing the same stroke yields the identical field.
 //
 // Build inputs: the rasterised contact grid F/contactMask (as produced by
 // rasterizeContacts at the same R), the stroke mask downsampled to the grid
@@ -1005,7 +1033,7 @@ public:
         // 2. Merge patches whose planes coincide (within the touch tolerance)
         //    over the union of their supports, gradient closeness included.
         //    Distinct intersecting planes deviate over the union and stay
-        //    separate facets (the envelope creases at their intersection).
+        //    separate facets (the membrane creases between their supports).
         auto planesCoincide = [&](const Patch &A, const Patch &B) {
             double maxDev = 0.0;
             for (int cell : A.cells) {
@@ -1207,14 +1235,15 @@ public:
             }
         }
 
-        // 4. Frontmost envelope. A patch is eligible at a cell when its
+        // 4. Eligibility + tail pull. A patch is eligible at a cell when its
         //    geodesic distance is within its reach, or when the cell lies on
         //    a geodesic span between two supports (dA + dB <= dist(A,B) for
         //    some entity pair — different patches or distinct clusters of one
-        //    merged patch). P = max over eligible planes; no eligible patch
-        //    leaves the cell to the tail relaxation below.
+        //    merged patch). Eligibility only gates the camera-plane tail
+        //    pull below (0 on eligible/span cells, so gaps cannot dip to
+        //    Dcam) and the classification; no plane depth is taken from the
+        //    patches here — the elastic solve in step 6 builds the field.
         std::vector<char> hasEligible(n, 0);
-        std::vector<float> envelope(n, Dcam);
         std::vector<float> muTail(n, 0.0f);
         const int P = int(patches.size());
         {
@@ -1272,23 +1301,14 @@ public:
                     if (patchDist[size_t(pi)] <= patches[size_t(pi)].reachPx)
                         patchElig[size_t(pi)] = 1;
                 bool any = false;
-                float best = Dcam;
                 float dNear = kInf;
                 for (int pi = 0; pi < P; ++pi) {
                     dNear = std::min(dNear, patchDist[size_t(pi)]);
-                    if (!patchElig[size_t(pi)])
-                        continue;
-                    const float v = patches[size_t(pi)].plane.eval(centreXs[c], centreYs[c]);
-                    if (!std::isfinite(v))
-                        continue;
-                    if (!any || v > best)
-                        best = v;
-                    any = true;
+                    if (patchElig[size_t(pi)])
+                        any = true;
                 }
                 hasEligible[c] = any ? 1 : 0;
-                if (any) {
-                    envelope[c] = best;
-                } else {
+                if (!any) {
                     // Tail: camera-plane pull ramping in beyond the reach
                     // from the nearest support (geodesic). Span cells are
                     // eligible by construction, so they never carry a pull
@@ -1301,8 +1321,9 @@ public:
             }
         }
 
-        // 5. Classification + initial field. Bridge cells are the eligible
-        //    span cells with no contact (the fill sampler draws only there);
+        // 5. Classification. Bridge cells are the eligible span cells with
+        //    no contact (the fill sampler draws only there). The field
+        //    itself starts at Dcam on every cell (assigned at build entry);
         //    outside-mask cells stay Dcam (no leak).
         for (size_t c = 0; c < n; ++c) {
             if (!strokeMask[c]) {
@@ -1324,28 +1345,38 @@ public:
                 ++bridgeCells_;
                 bridgeAreaPx2_ += cellAreaPx2;
             }
-            if (hasEligible[c])
-                D_[c] = envelope[c];
         }
 
-        // 6. Constrained smoothing: Jacobi relaxation over mask cells only
+        // 6. Elastic membrane: Gauss-Seidel relaxation over mask cells only
         //    (outside-mask neighbours excluded, so nothing leaks through the
-        //    bbox background). Membrane term over in-mask neighbours; the
-        //    camera-plane pull applies only in tails (muTail, 0 on eligible
-        //    cells and spans); D >= F is clamped on patch-support cells after
-        //    every sweep, so supports keep their depth while creases between
-        //    facets round. Unassigned contacts are not clamped here — the
-        //    commit's per-sample front clamp remains their guarantee.
+        //    bbox background), in place with the sweep direction alternating
+        //    per pass for symmetry. The membrane candidate averages the
+        //    latest in-mask neighbours; a camera-plane pull (muTail) is
+        //    weighted in only in tails (0 on eligible cells and spans, so
+        //    gaps cannot dip to Dcam); a patch-support cell additionally
+        //    attracts toward its own contact depth F with kTapePinWeight —
+        //    an attraction, not only the D >= F clamp after it, so the mesh
+        //    also descends to a surface sitting behind the cursor plane.
+        //    Non-support candidates are slope-limited to within maxStep of
+        //    their neighbours' current depth range, so gap surfaces stay
+        //    straight ramps between contact zones and cannot spike; support
+        //    cells are exempt after pinning/clamping, so a real step between
+        //    pinned supports stays sharp. Unassigned contacts get no
+        //    attraction and no clamp here — the commit's per-sample front
+        //    clamp remains their guarantee.
+        const float maxStep = kTapeElasticStepMul * tolGrow;
         for (int it = 0; it < kTapeRelaxIters; ++it) {
-            const std::vector<float> prev = D_;
-            std::vector<float> next = prev;
-            for (int j = 0; j < R_; ++j) {
-                for (int i = 0; i < R_; ++i) {
+            const bool forward = (it % 2) == 0;
+            for (int jj = 0; jj < R_; ++jj) {
+                const int j = forward ? jj : (R_ - 1 - jj);
+                for (int ii = 0; ii < R_; ++ii) {
+                    const int i = forward ? ii : (R_ - 1 - ii);
                     const size_t c = cellIdx(i, j);
                     if (!strokeMask[c])
                         continue;
                     float sum = 0.0f;
                     int deg = 0;
+                    float nMin = kInf, nMax = -kInf;
                     for (int k = 0; k < 4; ++k) {
                         const int ni = i + ndx[k], nj = j + ndy[k];
                         if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
@@ -1353,27 +1384,34 @@ public:
                         const size_t nc = cellIdx(ni, nj);
                         if (!strokeMask[nc])
                             continue;
-                        sum += prev[nc];
+                        const float nv = D_[nc];
+                        sum += nv;
                         ++deg;
+                        nMin = std::min(nMin, nv);
+                        nMax = std::max(nMax, nv);
                     }
-                    float candidate = prev[c];
-                    if (deg > 0) {
-                        candidate = (sum + muTail[c] * Dcam) / (float(deg) + muTail[c]);
-                    } else if (muTail[c] > 0.0f) {
-                        candidate = Dcam;
+                    const float pin = isSupport[c] ? kTapePinWeight : 0.0f;
+                    const float denom = float(deg) + muTail[c] + pin;
+                    float candidate = D_[c];
+                    if (denom > 0.0f) {
+                        candidate = (sum + muTail[c] * Dcam + pin * F[c]) / denom;
                     }
-                    float v = prev[c] + kTapeRelaxBlend * (candidate - prev[c]);
+                    if (!isSupport[c] && deg > 0) {
+                        candidate = std::max(nMin - maxStep, std::min(candidate, nMax + maxStep));
+                    }
                     if (isSupport[c])
-                        v = std::max(v, F[c]);
-                    next[c] = v;
+                        candidate = std::max(candidate, F[c]);
+                    D_[c] = candidate;
                 }
             }
-            D_.swap(next);
         }
         stats(Dcam);
     }
 
     // Bilinear depth at a mask pixel, clamped to the bbox (same as DepthField).
+    // Weights are renormalised over in-mask corners only: outside-mask cells
+    // carry the camera-plane prior, and blending them into edge/thin-stroke
+    // samples would pull the film edge back to that prior plane.
     float at(float sx, float sy) const {
         if (D_.empty() || R_ < 2)
             return 0.0f;
@@ -1390,7 +1428,26 @@ public:
         const float b = D_[size_t(j0) * size_t(R_) + size_t(i1)];
         const float c = D_[size_t(j1) * size_t(R_) + size_t(i0)];
         const float d = D_[size_t(j1) * size_t(R_) + size_t(i1)];
-        return (a * (1.0f - fx) + b * fx) * (1.0f - fy) + (c * (1.0f - fx) + d * fx) * fy;
+        const float plain = (a * (1.0f - fx) + b * fx) * (1.0f - fy) + (c * (1.0f - fx) + d * fx) * fy;
+        if (class_.size() == D_.size()) {
+            const float wgt[4] = {(1.0f - fx) * (1.0f - fy), fx * (1.0f - fy),
+                                  (1.0f - fx) * fy, fx * fy};
+            const float val[4] = {a, b, c, d};
+            const size_t cidx[4] = {size_t(j0) * size_t(R_) + size_t(i0),
+                                    size_t(j0) * size_t(R_) + size_t(i1),
+                                    size_t(j1) * size_t(R_) + size_t(i0),
+                                    size_t(j1) * size_t(R_) + size_t(i1)};
+            float wsum = 0.0f, vsum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                if (class_[cidx[k]] == TapeCellClass::Outside)
+                    continue;
+                wsum += wgt[k];
+                vsum += wgt[k] * val[k];
+            }
+            if (wsum > 1e-6f)
+                return vsum / wsum;
+        }
+        return plain;
     }
 
     float cellDepth(int i, int j) const {
@@ -1410,8 +1467,8 @@ public:
     // contacts, kept only as per-sample front-clamp witnesses in the commit).
     int shadowedCount() const { return shadowedCount_; }
     // Mask cells lying on a geodesic span between two supports (distinct
-    // patches, or distinct clusters of one merged patch): eligible at their
-    // envelope depth regardless of the reach.
+    // patches, or distinct clusters of one merged patch): eligible (no tail
+    // pull) regardless of the reach.
     int spanCells() const { return spanCells_; }
     int bridgeCells() const { return bridgeCells_; }
     int anchorCells() const { return anchorCells_; }
@@ -1433,10 +1490,11 @@ public:
     bool isBridgeCell(int i, int j) const { return cellClass(i, j) == TapeCellClass::Bridge; }
     bool isAnchorCell(int i, int j) const { return cellClass(i, j) == TapeCellClass::Anchor; }
 
-    // Nearest-cell bridge query at a mask pixel (fill-sampler membership test).
-    bool bridgeAtPixel(float sx, float sy) const {
+    // Nearest-cell classification at a mask pixel (shared by the bridge query
+    // and the commit's film-continuity jitter clamp).
+    TapeCellClass classAtPixel(float sx, float sy) const {
         if (class_.empty() || R_ < 2)
-            return false;
+            return TapeCellClass::Outside;
         const float bw = float(bb_.x1 - bb_.x0);
         const float bh = float(bb_.y1 - bb_.y0);
         float gx = bw > 0.0f ? (sx - float(bb_.x0)) / bw * float(R_ - 1) : 0.0f;
@@ -1444,7 +1502,12 @@ public:
         gx = std::max(0.0f, std::min(float(R_ - 1), gx));
         gy = std::max(0.0f, std::min(float(R_ - 1), gy));
         const int i = int(std::lround(gx)), j = int(std::lround(gy));
-        return isBridgeCell(i, j);
+        return cellClass(i, j);
+    }
+
+    // Nearest-cell bridge query at a mask pixel (fill-sampler membership test).
+    bool bridgeAtPixel(float sx, float sy) const {
+        return classAtPixel(sx, sy) == TapeCellClass::Bridge;
     }
 
 private:
@@ -1481,7 +1544,7 @@ private:
 };
 
 // Bridge-fill budget: one extra splat per spacing^2 of bridge (contact-free
-// envelope span) area, spacing ~= kTapeBridgeFillSpacingFrac new-splat radii
+// span) area, spacing ~= kTapeBridgeFillSpacingFrac new-splat radii
 // (px). The caller additionally hard-bounds by the remaining per-stroke cap.
 inline int tapeBridgeFillBudget(float bridgeAreaPx2, float splatRadiusPx) {
     if (bridgeAreaPx2 <= 0.0f || splatRadiusPx <= 0.0f)
