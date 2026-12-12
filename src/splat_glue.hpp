@@ -1146,11 +1146,65 @@ public:
                 supportPatch[size_t(cell)] = int(pi);
             }
         }
+        struct Entity {
+            int patch = -1;
+            std::vector<int> cells;
+        };
+        std::vector<Entity> entities;
+        std::vector<float> anchorDepth(n, 0.0f);
+        std::vector<char> isPointAnchor(n, 0);
+        // Point-anchor entities from shadowed contact∩mask cells: isolated
+        // contacts (below the patch area threshold) become depth-pinned anchors
+        // so a span can form point-to-point or point-to-patch. Each 4-connected
+        // cluster is one anchor pinned at the cluster mean depth F; reach is
+        // tiny (2*pitchMax, matching point-like patches) and patch = -1.
+        {
+            std::vector<char> visited(n, 0);
+            for (size_t c = 0; c < n; ++c) {
+                if (!contactInMask[c] || assigned[c] || visited[c])
+                    continue;
+                std::vector<int> cluster;
+                std::vector<int> stack{int(c)};
+                visited[c] = 1;
+                while (!stack.empty()) {
+                    const int cur = stack.back();
+                    stack.pop_back();
+                    cluster.push_back(cur);
+                    const int ci = cur % R_, cj = cur / R_;
+                    for (int k = 0; k < 4; ++k) {
+                        const int ni = ci + ndx[k], nj = cj + ndy[k];
+                        if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
+                            continue;
+                        const size_t nc = cellIdx(ni, nj);
+                        if (!visited[nc] && contactInMask[nc] && !assigned[nc]) {
+                            visited[nc] = 1;
+                            stack.push_back(int(nc));
+                        }
+                    }
+                }
+                float meanF = 0.0f;
+                for (int cell : cluster)
+                    meanF += F[size_t(cell)];
+                meanF /= float(cluster.size());
+                const int ei = int(entities.size());
+                for (int cell : cluster) {
+                    isSupport[size_t(cell)] = 1;
+                    assigned[size_t(cell)] = 1;
+                    supportPatch[size_t(cell)] = ei;
+                    isPointAnchor[size_t(cell)] = 1;
+                    anchorDepth[size_t(cell)] = meanF;
+                }
+                Entity e;
+                e.patch = -1;
+                e.cells = std::move(cluster);
+                entities.push_back(std::move(e));
+            }
+        }
         for (size_t c = 0; c < n; ++c)
             if (contactInMask[c] && !assigned[c])
                 ++shadowedCount_;
 
-        if (patches.empty()) {
+        if (patches.empty() && entities.empty()) {
             for (size_t c = 0; c < n; ++c)
                 class_[c] = strokeMask[c] ? TapeCellClass::Unclaimed : TapeCellClass::Outside;
             stats(Dcam);
@@ -1171,11 +1225,6 @@ public:
         //    only source the geodesic distances. A >= 3-of-4 rule cannot
         //    grow across a genuine gap (a frontier cell has at most 2
         //    neighbours on one side), so distinct clusters stay distinct.
-        struct Entity {
-            int patch = -1;
-            std::vector<int> cells;
-        };
-        std::vector<Entity> entities;
         {
             std::vector<int> entityPatch = supportPatch;
             for (int pass = 0; pass < 16; ++pass) {
@@ -1217,7 +1266,7 @@ public:
                 for (int i = 0; i < R_; ++i) {
                     const size_t startCell = cellIdx(i, j);
                     const int pi = entityPatch[startCell];
-                    if (pi < 0 || seen[startCell])
+                    if (pi < 0 || seen[startCell] || isPointAnchor[startCell])
                         continue;
                     Entity e;
                     e.patch = pi;
@@ -1327,7 +1376,7 @@ public:
                 for (int e = 0; e < E; ++e) {
                     const float d = entDist[size_t(e)][c];
                     const int pi = entities[size_t(e)].patch;
-                    if (d < patchDist[size_t(pi)])
+                    if (pi >= 0 && d < patchDist[size_t(pi)])
                         patchDist[size_t(pi)] = d;
                     if (d < nd1) {
                         nd2 = nd1;
@@ -1360,8 +1409,10 @@ public:
                     if (da + db > pd + tolSpan)
                         return false;
                     span = true;
-                    patchElig[size_t(entities[size_t(a)].patch)] = 1;
-                    patchElig[size_t(entities[size_t(b)].patch)] = 1;
+                    if (entities[size_t(a)].patch >= 0)
+                        patchElig[size_t(entities[size_t(a)].patch)] = 1;
+                    if (entities[size_t(b)].patch >= 0)
+                        patchElig[size_t(entities[size_t(b)].patch)] = 1;
                     return true;
                 };
                 if (E >= 2 && E <= 64) {
@@ -1382,8 +1433,8 @@ public:
                     if (patchElig[size_t(pi)])
                         any = true;
                 }
-                hasEligible[c] = any ? 1 : 0;
-                if (!any) {
+                hasEligible[c] = (any || span) ? 1 : 0;
+                if (!any && !span) {
                     // Tail: camera-plane pull ramping in beyond the reach
                     // from the nearest support (geodesic). Span cells are
                     // eligible by construction, so they never carry a pull
@@ -1460,7 +1511,7 @@ public:
         std::vector<float> wPin(n, 0.0f);
         for (size_t c = 0; c < n; ++c)
             if (isSupport[c])
-                wPin[c] = toW(F[c]);
+                wPin[c] = toW(isPointAnchor[c] ? anchorDepth[c] : F[c]);
         const float maxStep = kTapeElasticStepMul * tolGrow;
         for (int it = 0; it < kTapeRelaxIters; ++it) {
             const bool forward = (it % 2) == 0;
@@ -1494,7 +1545,10 @@ public:
                         candidate = (sum + muTail[c] * wCam + pin * wPin[c]) / denom;
                     }
                     if (isSupport[c]) {
-                        candidate = std::max(candidate, wPin[c]);
+                        if (isPointAnchor[c])
+                            candidate = wPin[c];      // hard pin: depth exactly at cluster mean F
+                        else
+                            candidate = std::max(candidate, wPin[c]);  // clamp: never below contact depth
                     } else if (deg > 0) {
                         // Slope limit in D units: W increases with D, so the
                         // neighbours' D range comes from the W extremes.

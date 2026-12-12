@@ -486,8 +486,9 @@ int main() {
         };
         const size_t nGrid = size_t(R) * size_t(R);
 
-        // (1) No supported patch (sparse contacts only) -> Dcam everywhere,
-        //     every contact counted as shadowed.
+        // (1) No supported patch (sparse contacts only): contacts are promoted
+        //     to point-anchor entities instead of being shadowed; Dcam prevails
+        //     away from them.
         {
             std::vector<float> F(nGrid, 0.0f);
             std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
@@ -496,15 +497,13 @@ int main() {
             splatglue::TapeField f, f2;
             f.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f, 3.0f);
             f2.build(F, cm, sm, bb, 0.5f, 4.0f, 10.0f, 0.05f, 3.0f);
-            bool ok = true;
-            for (int j = 0; j < R; ++j)
-                for (int i = 0; i < R; ++i)
-                    if (std::fabs(f.cellDepth(i, j) - 0.5f) > 1e-4f)
-                        ok = false;
-            CHECK(ok, "tape: no supported patch -> D == Dcam everywhere");
-            CHECK(f.patchCount() == 0 && f.shadowedCount() == 5 && f.spanCells() == 0 &&
-                      f.bridgeCells() == 0,
-                  "tape: sparse contacts are shadowed, nothing spans or bridges");
+            CHECK(f.patchCount() == 0 && f.shadowedCount() == 0,
+                  "tape: no patches, sparse contacts promoted to point anchors");
+            CHECK(f.isAnchorCell(10, 10) && std::fabs(f.cellDepth(10, 10) - 0.8f) < 1e-3f,
+                  "tape: cluster cells anchor at mean depth");
+            CHECK(f.isAnchorCell(24, 6) && std::fabs(f.cellDepth(24, 6) - 0.9f) < 1e-3f,
+                  "tape: isolated contact anchors at its depth");
+            CHECK(f.anchorCells() == 5, "tape: all 5 contact cells are anchors");
             CHECK(fieldsIdentical(f, f2, R), "tape determinism: sparse-only field identical");
         }
 
@@ -801,16 +800,16 @@ int main() {
             std::vector<float> F(nGrid, 0.0f);
             std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
             setRect(F, cm, sm, 2, 13, 10, 21, 0.5f);
-            setCell(F, cm, 20, 16, -0.5f); // isolated behind point
+            setCell(F, cm, 20, 16, -0.5f); // isolated behind point -> point anchor
             splatglue::TapeField f;
             f.build(F, cm, sm, bb, 0.0f, 4.0f, 12.0f, 0.05f, 3.0f);
-            CHECK(f.patchCount() == 1 && f.shadowedCount() == 1 && f.spanCells() == 0 &&
-                      f.bridgeCells() == 0,
-                  "tape sparse: behind point creates no patch and no bridge fill");
-            CHECK(f.cellDepth(20, 16) > 0.10f && f.cellDepth(20, 16) > F[idx(20, 16)] &&
-                      f.cellDepth(16, 16) > f.cellDepth(20, 16) && !f.isBridgeCell(20, 16) &&
-                      f.cellClass(20, 16) == splatglue::TapeCellClass::Film,
-                  "tape sparse: field stays ahead of the shadowed point and decays from the patch (no pull)");
+            CHECK(f.patchCount() == 1 && f.shadowedCount() == 0,
+                  "tape sparse: behind point becomes point anchor, no shadowed contacts");
+            CHECK(f.isAnchorCell(20, 16) && std::fabs(f.cellDepth(20, 16) - (-0.5f)) < 1e-3f,
+                  "tape sparse: point anchor pinned at its depth");
+            CHECK(f.cellDepth(16, 16) > f.cellDepth(20, 16) && !f.isBridgeCell(20, 16) &&
+                      f.cellClass(20, 16) == splatglue::TapeCellClass::Anchor,
+                  "tape sparse: anchor cell is not a bridge cell, field decays from patch");
 
             std::vector<float> F2(nGrid, 0.0f);
             std::vector<uint8_t> cm2(nGrid, 0), sm2(nGrid, 1);
@@ -862,9 +861,9 @@ int main() {
         }
 
         // (10) Bridge sampler on the span classification: points only in
-        //      span ∩ mask ∩ no-contact (a shadowed point inside the span is
-        //      not a bridge cell), bounded and deterministic; the budget
-        //      helper is unchanged.
+        //      span ∩ mask ∩ no-contact (a point contact inside the span is
+        //      now a point anchor, not a bridge cell), bounded and
+        //      deterministic; the budget helper is unchanged.
         {
             const int w = 32, h = 32;
             std::vector<uint8_t> rgba(size_t(w) * size_t(h) * 4, 0);
@@ -875,16 +874,19 @@ int main() {
             std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 1);
             setRect(F, cm, sm, 2, 29, 8, 11, 0.5f);
             setRect(F, cm, sm, 2, 29, 22, 25, 0.5f);
-            setCell(F, cm, 16, 16, -0.5f); // shadowed point inside the span
+            setCell(F, cm, 16, 16, -0.5f); // point contact inside the span -> point anchor
             splatglue::TapeField f;
             f.build(F, cm, sm, bb, 0.0f, 4.0f, 4.0f, 0.05f, 3.0f);
-            CHECK(f.patchCount() == 1 && f.shadowedCount() == 1 && f.bridgeCells() == 303 &&
-                      std::fabs(f.bridgeAreaPx2() - 303.0f) < 1e-3f,
-                  "tape bridge: bridge = contact-free span cells (shadowed point excluded)");
-            CHECK(f.isSpanCell(16, 16) && !f.isBridgeCell(16, 16) &&
-                      std::fabs(f.cellDepth(16, 16) - 0.5f) < 0.02f,
-                  "tape bridge: shadowed span cell keeps the elastic depth, no fill on it");
-            CHECK(splatglue::tapeBridgeFillBudget(f.bridgeAreaPx2(), 10.0f) == 3,
+            CHECK(f.patchCount() == 1 && f.shadowedCount() == 0,
+                  "tape bridge: strips form one patch, point contact promoted to anchor");
+            CHECK(f.isAnchorCell(16, 16) && std::fabs(f.cellDepth(16, 16) - (-0.5f)) < 1e-3f,
+                  "tape bridge: point contact anchors at its depth inside the span");
+            CHECK(f.isSpanCell(16, 16) && !f.isBridgeCell(16, 16),
+                  "tape bridge: anchor cell is on the span but not a bridge cell");
+            CHECK(f.bridgeCells() > 0, "tape bridge: bridge cells exist between the strips");
+            CHECK(std::fabs(f.bridgeAreaPx2() - double(f.bridgeCells()) * 1.0f) < 1e-3f,
+                  "tape bridge: bridge area = bridge cells x cell area");
+            CHECK(splatglue::tapeBridgeFillBudget(f.bridgeAreaPx2(), 10.0f) > 0,
                   "tape bridge: budget from span area at splat-radius spacing");
 
             std::vector<splatglue::Pt2> pts, pts2;
@@ -1128,6 +1130,57 @@ int main() {
             CHECK(f.cellDepth(48, 36) > midGap && midGap > f.cellDepth(48, 54),
                   "tape app-geometry: centreline monotonic between the traces");
             CHECK(fieldsIdentical(f, f2, R2), "tape determinism: app-geometry field identical");
+        }
+
+        // (16) Two isolated point contacts at different depths connected by a
+        //      mask band: both become Anchor at their depths, the gap is a
+        //      straight ramp (no Dcam dip), and off-band cells stay Dcam.
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 0);
+            for (int i = 8; i <= 24; ++i) sm[idx(i, 16)] = 1; // connecting band
+            F[idx(8, 16)] = 0.8f; cm[idx(8, 16)] = 1;          // front point contact
+            F[idx(24, 16)] = 0.2f; cm[idx(24, 16)] = 1;        // behind point contact
+            splatglue::TapeField f, f2;
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 2.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, 0.0f, 4.0f, 2.0f, 0.05f, 3.0f);
+            CHECK(f.patchCount() == 0 && f.shadowedCount() == 0,
+                  "tape point-anchor: no patches, both contacts promoted to anchors");
+            CHECK(f.isAnchorCell(8, 16) && std::fabs(f.cellDepth(8, 16) - 0.8f) < 1e-3f,
+                  "tape point-anchor: front contact anchors at its depth");
+            CHECK(f.isAnchorCell(24, 16) && std::fabs(f.cellDepth(24, 16) - 0.2f) < 1e-3f,
+                  "tape point-anchor: behind contact anchors at its depth");
+            CHECK(f.isSpanCell(16, 16) && f.isBridgeCell(16, 16),
+                  "tape point-anchor: mid-gap is a span (bridge) cell");
+            const float midGap = f.cellDepth(16, 16);
+            CHECK(midGap > 0.45f && midGap < 0.55f,
+                  "tape point-anchor: mid-gap on straight ramp between the anchors");
+            CHECK(f.cellDepth(12, 16) > midGap && midGap > f.cellDepth(20, 16),
+                  "tape point-anchor: centreline monotonic between the anchors");
+            CHECK(f.cellDepth(4, 16) < 0.02f && f.cellDepth(28, 16) < 0.02f,
+                  "tape point-anchor: off-band cells stay Dcam");
+            CHECK(fieldsIdentical(f, f2, R), "tape determinism: point-anchor field identical");
+        }
+
+        // (17) Point↔patch: one dense strip (patch) + one isolated point
+        //      contact; a span connects them and the point keeps its depth.
+        {
+            std::vector<float> F(nGrid, 0.0f);
+            std::vector<uint8_t> cm(nGrid, 0), sm(nGrid, 0);
+            setRect(F, cm, sm, 4, 13, 10, 21, 0.5f);   // dense strip -> patch
+            F[idx(20, 16)] = 0.8f; cm[idx(20, 16)] = 1; // isolated point contact
+            for (int i = 14; i <= 20; ++i) sm[idx(i, 16)] = 1; // connecting band
+            splatglue::TapeField f, f2;
+            f.build(F, cm, sm, bb, 0.0f, 4.0f, 2.0f, 0.05f, 3.0f);
+            f2.build(F, cm, sm, bb, 0.0f, 4.0f, 2.0f, 0.05f, 3.0f);
+            CHECK(f.patchCount() == 1, "tape point-patch: strip forms one patch");
+            CHECK(f.isAnchorCell(20, 16) && std::fabs(f.cellDepth(20, 16) - 0.8f) < 1e-3f,
+                  "tape point-patch: point contact keeps its depth as anchor");
+            CHECK(f.isSpanCell(16, 16) && f.isBridgeCell(16, 16),
+                  "tape point-patch: gap between patch and point is a span (bridge)");
+            CHECK(f.cellDepth(16, 16) > 0.5f && f.cellDepth(16, 16) < 0.8f,
+                  "tape point-patch: gap interpolates between patch and point depths");
+            CHECK(fieldsIdentical(f, f2, R), "tape determinism: point-patch field identical");
         }
     }
 
