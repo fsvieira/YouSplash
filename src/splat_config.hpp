@@ -143,6 +143,16 @@ inline FootprintComp compensateFootprint(float radiusPx, float splatRadiusPx, fl
     return c;
 }
 
+// Medial-ribbon fraction for the thin-stroke fallback (glue commit): when the
+// visual disk exceeds the region inradius, centres sample on a ribbon at
+// depth >= kMedialBandFrac*inradius instead of the exact medial line
+// (shift == inradius accepts only pixels attaining the raster EDT maximum —
+// sparse clusters that leave intermittent gaps). The splat scale shrinks by
+// the same fraction, so the emitted visual radius equals the shift and the
+// footprint still fits: ribbon half-width (1-frac)*R + visual frac*R = R
+// covers the full stroke width with zero overshoot.
+inline constexpr float kMedialBandFrac = 0.75f;
+
 // --- Ambient occlusion (baked per stamp from local density) -----------------
 // `Splat::ao` (offset 18) is a cheap per-stamp occlusion in [kAoMin,1] derived
 // from the number of neighbours within kAoRadiusScale * brushRadius: a dense

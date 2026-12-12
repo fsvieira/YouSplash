@@ -3098,6 +3098,16 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     float rEff = compOk ? compG.effectiveSplatRadiusPx * wpp : r;
     const bool thinFallback = compOk && compG.sampleRadiusPx <= 0.0f &&
                               splatcfg::visualRadiusFactor(falloff) * rPxNom > inradiusPx;
+    if (thinFallback) {
+        // Sample a medial RIBBON, not the exact medial line: shift==inradius
+        // accepts only pixels attaining the raster EDT maximum (sparse
+        // clusters along a drag -> intermittent gaps, Solid only since
+        // 2.86*0.60 > 1). Shrinking the scale by the same fraction keeps
+        // visual radius == shift, so the footprint still fits with no
+        // overshoot, and ribbon centres cover the full width.
+        shiftPx *= splatcfg::kMedialBandFrac;
+        rEff *= splatcfg::kMedialBandFrac;
+    }
     // Sampling EDT (shifted copy when eroding; otherwise the original).
     std::vector<float> edtShift;
     const float *edtSample = edt.data();
@@ -3138,18 +3148,21 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
             std::max(1000, int(std::lround(50.0f * float(N) * areaRatio)));
         splatglue::sampleRegion(edtSample, rw, rh, bb, N, nonce, maxAttempts, pts, seed);
     }
-    // Starved medial band safeguard: widen the empty-ish band (halve the
-    // shift; thin dabs shrink proportionally) and resample deterministically.
-    for (int retry = 0; retry < 2 && shiftPx > 0.0f &&
-                        int(pts.size()) < std::max(splatcfg::kMinSplatsPerStamp, N / 4);
+    // Starved band safeguard: widen the band (halve the shift AND the scale,
+    // so visual radius stays == shift at any width) and resample with the
+    // same area-scaled attempt budget as the main sampling.
+    for (int retry = 0; retry < 3 && shiftPx > 0.0f &&
+                        int(pts.size()) < std::max(splatcfg::kMinSplatsPerStamp, N / 2);
          ++retry) {
         shiftPx *= 0.5f;
-        if (thinFallback)
-            rEff *= 0.5f;
+        rEff *= 0.5f;
         pts.clear();
-        buildShifted();
+        const int erodedPx = buildShifted();
         edtSample = edtShift.data();
-        const int maxAttempts = std::max(1000, 50 * N);
+        const float areaRatio =
+            erodedPx > 0 ? std::max(1.0f, std::min(50.0f, float(areaPx) / float(erodedPx))) : 50.0f;
+        const int maxAttempts =
+            std::max(1000, int(std::lround(50.0f * float(N) * areaRatio)));
         splatglue::sampleRegion(edtSample, rw, rh, bb, N, nonce + 1 + retry, maxAttempts, pts,
                                 seed);
     }

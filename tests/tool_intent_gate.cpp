@@ -151,6 +151,40 @@ int main() {
                 inside = false;
         }
         CHECK(inside, "thin: centres on/inside the medial band");
+
+        // Executor ribbon recipe (the intermittent-Solid-gaps fix): sample at
+        // depth >= kMedialBandFrac*inradius with the scale shrunk by the same
+        // fraction. The ribbon must FULLY sample (the exact medial line is
+        // sparse in a raster EDT), stay inside the ribbon, and keep
+        // visual radius == shift (zero overshoot, full-width coverage:
+        // (1-frac)*R + frac*R == R).
+        const float bandShift = inradius * splatcfg::kMedialBandFrac;
+        const float ribbonEffPx = comp.effectiveSplatRadiusPx * splatcfg::kMedialBandFrac;
+        CHECK(near(splatcfg::visualRadiusFactor(0.05f) * ribbonEffPx, bandShift, 1e-3f),
+              "ribbon: visual radius == shift (no overshoot)");
+        std::vector<float> ribbon(edt.size());
+        int ribbonPx = 0, areaPxT = 0;
+        for (size_t i = 0; i < edt.size(); ++i) {
+            ribbon[i] = edt[i] + bandShift;
+            if (edt[i] <= 0.0f)
+                ++areaPxT;
+            if (ribbon[i] <= 0.0f)
+                ++ribbonPx;
+        }
+        CHECK(ribbonPx > 0 && ribbonPx < areaPxT, "ribbon: proper subset of the region");
+        const float ratioT =
+            ribbonPx > 0 ? std::max(1.0f, std::min(50.0f, float(areaPxT) / float(ribbonPx))) : 50.0f;
+        std::vector<splatglue::Pt2> rpts;
+        splatglue::sampleRegion(ribbon.data(), W, H, bb, 40, 7,
+                                std::max(1000, int(std::lround(50.0f * 40.0f * ratioT))), rpts, 123);
+        CHECK(int(rpts.size()) == 40, "ribbon: sampling fills N (no starved band)");
+        bool inRibbon = true;
+        for (const auto &p : rpts) {
+            const float v = edt[size_t(int(p.y)) * size_t(W) + size_t(int(p.x))];
+            if (v > -bandShift + 1e-4f)
+                inRibbon = false;
+        }
+        CHECK(inRibbon, "ribbon: centres inside the ribbon");
     }
 
     // --- Intent defaults carry the new depth semantics.
