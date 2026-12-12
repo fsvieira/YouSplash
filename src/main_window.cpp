@@ -2984,11 +2984,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     float tapeTouchTol = 0.0f;
     const auto fieldT0 = std::chrono::steady_clock::now();
     if (m_glueFilm) {
-        // Film algorithm: propagate the tape geodesically through the stroke
-        // mask from dense seed zones (see TapeField). The slider scales the
-        // reach distance here instead of 1/mu; the touch tolerance derives
-        // from the voxel size and the new-splat radius (same r formula as the
-        // splat look below).
+        // Film algorithm: planar patches grown from dense contact zones, a
+        // frontmost plane envelope over the stroke mask, then constrained
+        // smoothing (see TapeField). The slider scales the reach distance
+        // here instead of 1/mu (envelope eligibility + tail pull); the touch
+        // tolerance derives from the voxel size and the new-splat radius
+        // (same r formula as the splat look below).
         std::vector<uint8_t> strokeMask;
         splatglue::rasterizeStrokeMask(edt.data(), rw, rh, bb, splatglue::kGlueFieldGrid,
                                        strokeMask);
@@ -3055,13 +3056,14 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         (splatcfg::kEdgeSoftMax - splatcfg::kEdgeSoftMin) *
             (1.0f - std::max(0.0f, std::min(1.0f, m_brushHardness)));
 
-    // --- Bridge fill (film only): extra samples where the stretched film ----
-    // crosses a rejected behind-point (falha). Restricted to bridge-classified
-    // tape cells inside the mask, budgeted from the bridge area at ~one
-    // splat radius spacing and hard-bounded by the remaining per-stroke cap
-    // (the global cap still applies downstream in emitSeedsActive). Appended
-    // to pts BEFORE placement so the front clamp / jitter / oracle below apply
-    // uniformly; a distinct nonce keeps the fill off the base samples.
+    // --- Bridge fill (film only): extra samples on the contact-free spans --
+    // between patches, where the film bridges one contact zone to the next.
+    // Restricted to bridge-classified tape cells (span ∩ mask ∩ no contact),
+    // budgeted from the bridge area at ~one splat radius spacing and
+    // hard-bounded by the remaining per-stroke cap (the global cap still
+    // applies downstream in emitSeedsActive). Appended to pts BEFORE
+    // placement so the front clamp / jitter / oracle below apply uniformly;
+    // a distinct nonce keeps the fill off the base samples.
     int bridgeFillCount = 0;
     if (m_glueFilm) {
         const float rPx = wpp > 0.0f ? r / wpp : 0.0f;
@@ -3228,10 +3230,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
             pts.size(), nSdfFront, nSplatFront, nVoid, projSplats.size(), brushTolPx);
     if (m_glueFilm) {
         YS_LOG("glue/tape",
-                "grid=%d seeds=%d accepted=%d rejected=%d bridgeCells=%d bridgeFill=%d reachPx=%.1f "
+                "grid=%d patches=%d shadowed=%d spanCells=%d bridgeCells=%d bridgeFill=%d "
+                "reachPx=%.1f "
                 "touchTol=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f ms=%.1f",
-                splatglue::kGlueFieldGrid, tapeField.seedCount(), tapeField.accepted(),
-                tapeField.rejected(), tapeField.bridgeCells(), bridgeFillCount, tapeReachPx,
+                splatglue::kGlueFieldGrid, tapeField.patchCount(), tapeField.shadowedCount(),
+                tapeField.spanCells(), tapeField.bridgeCells(), bridgeFillCount,
+                tapeReachPx,
                 tapeTouchTol, priorD, tapeField.min(), tapeField.max(), tapeField.mean(), fieldMs);
     } else {
         YS_LOG("glue/field",
@@ -3240,7 +3244,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
                 splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs);
     }
     // glue/break: the isolated breaks the robust loss rejected (D far ahead of F).
-    // Classic only: in film mode the rejected candidates are the glue/tape count.
+    // Classic only (film mode reports its shadowed contacts in glue/tape).
     if (!m_glueFilm && dbg::enabled("glue/break")) {
         const float thr = 2.0f * fieldSigma;
         int shown = 0;

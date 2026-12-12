@@ -14,10 +14,11 @@
 //     the per-pixel front query ("never behind").
 //   * DepthField        — the variational depth field D(x,y) solved over the
 //     bbox (Gauss–Seidel + Huber IRLS + the unilateral D >= F constraint).
-//   * TapeField         — the film/tape depth field: geodesic propagation over
-//     the stroke mask from dense seed zones, reach decay to the camera plane,
-//     behind-candidate rejection, and the bridge classification for fill
-//     sampling (same at()/cellDepth() query API as DepthField).
+//   * TapeField         — the film/tape depth field: planar patches grown
+//     from dense contact zones, a frontmost plane envelope over geodesic
+//     spans between patches, constrained smoothing under support clamps, and
+//     the contact-free span (bridge) classification for fill sampling (same
+//     at()/cellDepth() query API as DepthField).
 //   * clampGlueJitter() — cap the thickness jitter so a stuck sample cannot sink
 //     behind the front.
 // Legacy/utility (kept for reference and gate coverage, no longer used by the
@@ -417,35 +418,65 @@ private:
     int rejected_ = 0;
 };
 
-// --- Tape / film field (plan "glue-film-mode") --------------------------------
-// Second glue algorithm beside DepthField: a commit-time film propagation over
-// the completed stroke mask. Dense contact zones seed the film; it stretches
-// through the mask from the seeds (geodesic, never through bbox background),
-// relaxes to the camera plane after a reach distance, and passes in front of
-// isolated candidate contacts that lie behind its extrapolated plane. Depth
-// convention is identical to DepthField (along the view normal, larger =
-// closer); a rejected behind-point never pulls the field down, and the later
+// --- Tape / film field (plan "glue-film-planes-envelope") -------------------
+// Second glue algorithm beside DepthField: a commit-time film over the
+// completed stroke mask built from planar patches in the contact zones.
+// Sparse contacts are inliers only — an isolated point never seeds a plane.
+// Depth convention is identical to DepthField (along the view normal, larger =
+// closer); a shadowed behind-point never pulls the field down, and the later
 // per-sample max(field, ownRayFront) clamp in the commit still guarantees a
 // sample never lands behind its own ray front.
 //
+// Model (three stages):
+//   1. Planar patches: deterministic region growing over contact∩mask cells
+//      (densest seed first, residual-gated against a refitted plane), accepted
+//      only with footprint-scale support area, then merged when their planes
+//      coincide over both supports (coplanar patches become one patch with
+//      several support clusters; intersecting planes never merge).
+//   2. Frontmost envelope: per patch-support geodesic distances through the
+//      mask; a patch is eligible within its reach or on a geodesic span
+//      between two supports (different patches, or distinct clusters of one
+//      merged patch). P(x,y) = max over eligible planes, else Dcam. Spans are
+//      what keep the gap between two crossed contact lines on the connecting
+//      plane even when the gap exceeds the reach.
+//   3. Constrained smoothing: relax the envelope over mask cells only
+//      (membrane term; a camera-plane pull only in non-eligible tails, never
+//      on spans; D >= F clamped only on patch-support cells, so creases round
+//      but supports are preserved). Contact-free span cells are the bridge
+//      cells the bridge-fill sampler draws from.
+//
 // Tunables (house style: named constexpr here, tuned via the gate):
-//   * kTapeSeedAreaFrac — seed-area threshold as a multiple of the brush
-//     footprint disk (pi * brushTolPx^2). > 1 so a single brush-tolerance disk
-//     (one isolated splat / trace point) stays a candidate, while a coalesced
-//     dense zone spanning more than one footprint seeds independently.
-//   * kTapeReachNeutralRadii — film reach at glue strength 1.0, in brush radii
-//     (brushTolPx units): reachPx = strength * this * brushTolPx. In film mode
-//     the "Cola em profundidade" slider scales this reach instead of 1/mu.
-//   * kTapeRefitRadiusCells — accepted-candidate plane refit window (cells).
-//   * kTapeSmoothIters/Blend — light Jacobi smoothing over claimed
-//     non-anchor mask cells after the decay assignment.
+//   * kTapePatchMinAreaFrac — patch support-area threshold as a multiple of
+//     the brush footprint disk (pi * brushTolPx^2). > 1 so a single
+//     brush-tolerance disk (one isolated splat / trace point) stays an
+//     unassigned (shadowed/inlier) contact instead of seeding a plane.
+//   * kTapeReachNeutralRadii — film reach at glue strength 1.0, in brush
+//     radii (brushTolPx units): reachPx = strength * this * brushTolPx. In
+//     film mode the "Cola em profundidade" slider scales this reach instead
+//     of 1/mu; reach now drives envelope eligibility and the tail-pull ramp.
+//   * kTapePatchGrowRadiusCells — local window (cells) from which a growth
+//     seed's initial plane is fitted before region growing.
+//   * kTapeMaxPatches — deterministic cap on accepted patches (support area
+//     descending; the rest stay unassigned), bounding the per-patch geodesic
+//     work on the grid.
+//   * kTapePatchEigenRegFrac — eigenvalue regularisation scale for degenerate
+//     supports, in units of the mean cell pitch squared: the gradient along a
+//     poorly supported covariance axis is shrunk toward 0 (a point-like
+//     support collapses to a flat plane through its mean depth).
+//   * kTapeRelaxIters/Blend — constrained-smoothing Jacobi sweeps over mask
+//     cells after the envelope assignment.
+//   * kTapeTailMuMax — camera-plane pull weight far into a tail (ramping in
+//     beyond the reach); eligible cells (incl. spans) carry weight 0.
 //   * kTapeBridgeFillSpacingFrac — bridge-fill target spacing, as a multiple
 //     of the new splat radius in px (budget helper below).
-inline constexpr float kTapeSeedAreaFrac = 1.5f;
+inline constexpr float kTapePatchMinAreaFrac = 1.5f;
 inline constexpr float kTapeReachNeutralRadii = 6.0f;
-inline constexpr int kTapeRefitRadiusCells = 6;
-inline constexpr int kTapeSmoothIters = 2;
-inline constexpr float kTapeSmoothBlend = 0.5f;
+inline constexpr int kTapePatchGrowRadiusCells = 6;
+inline constexpr int kTapeMaxPatches = 32;
+inline constexpr float kTapePatchEigenRegFrac = 1.0f;
+inline constexpr int kTapeRelaxIters = 24;
+inline constexpr float kTapeRelaxBlend = 0.5f;
+inline constexpr float kTapeTailMuMax = 16.0f;
 inline constexpr float kTapeBridgeFillSpacingFrac = 1.0f;
 
 // Per-cell classification of a TapeField, exposed for the bridge-fill sampler
@@ -453,10 +484,10 @@ inline constexpr float kTapeBridgeFillSpacingFrac = 1.0f;
 // glue/tape debug log.
 enum class TapeCellClass : uint8_t {
     Outside = 0,   // not inside the stroke mask (impassable, stays Dcam)
-    Unclaimed = 1, // inside the mask but reached by no seed front (stays Dcam)
-    Film = 2,      // claimed stretched film (non-anchor)
-    Anchor = 3,    // seed-zone cell or accepted candidate contact
-    Bridge = 4,    // rejected candidate contact (film passes in front of it)
+    Unclaimed = 1, // inside the mask but reached by no eligible patch (stays Dcam)
+    Film = 2,      // eligible envelope film (non-support, non-bridge)
+    Anchor = 3,    // patch-support cell (its F clamps the relaxation)
+    Bridge = 4,    // contact-free cell on an inter-support envelope span
 };
 
 // A local depth plane D(x,y) = a + b*x + c*y in mask pixels.
@@ -468,8 +499,10 @@ struct TapePlane {
 namespace detail {
 
 // Least-squares plane fit over (xs[i], ys[i], ds[i]). Centered normal
-// equations; a degenerate (collinear/constant) set collapses to a flat plane
-// through the mean depth (b = c = 0). Returns false only for an empty set.
+// equations via an eigen-pseudoinverse: a collinear set keeps its along-axis
+// slope and drops the unsupported across-axis gradient (a constant set
+// collapses to a flat plane through the mean depth). Returns false only for
+// an empty set.
 inline bool fitTapePlane(const std::vector<float> &xs, const std::vector<float> &ys,
                          const std::vector<float> &ds, TapePlane &out) {
     const size_t n = xs.size();
@@ -495,12 +528,40 @@ inline bool fitTapePlane(const std::vector<float> &xs, const std::vector<float> 
         sxd += dx * dd;
         syd += dy * dd;
     }
-    const double det = sxx * syy - sxy * sxy;
+    // Eigen-pseudoinverse of the centred covariance: a (near-)collinear
+    // spread keeps the slope along its supported axis and carries no slope
+    // info across it, so the across-line gradient regularises to 0 instead of
+    // discarding the along-line slope as well.
     double b = 0.0, c = 0.0;
-    // Relative degeneracy test: a near-collinear spread carries no slope info.
-    if (det > 1e-9 * std::max(1.0, sxx * syy)) {
-        b = (syy * sxd - sxy * syd) / det;
-        c = (sxx * syd - sxy * sxd) / det;
+    {
+        const double disc = std::sqrt(std::max(0.0, (sxx - syy) * (sxx - syy) + 4.0 * sxy * sxy));
+        const double lam1 = std::max(0.0, 0.5 * (sxx + syy + disc));
+        const double lam2 = std::max(0.0, 0.5 * (sxx + syy - disc));
+        double ax = sxy, ay = lam1 - sxx;
+        double bx = lam1 - syy, by = sxy;
+        const double na = ax * ax + ay * ay;
+        const double nb = bx * bx + by * by;
+        if (nb > na) {
+            ax = bx;
+            ay = by;
+        }
+        const double nrm = std::sqrt(std::max(na, nb));
+        double v1x = 1.0, v1y = 0.0;
+        if (nrm > 1e-12) {
+            v1x = ax / nrm;
+            v1y = ay / nrm;
+        }
+        const double v2x = -v1y, v2y = v1x;
+        if (lam1 > 0.0) {
+            const double g1 = (v1x * sxd + v1y * syd) / lam1;
+            b += g1 * v1x;
+            c += g1 * v1y;
+            if (lam2 > lam1 * 1e-9) {
+                const double g2 = (v2x * sxd + v2y * syd) / lam2;
+                b += g2 * v2x;
+                c += g2 * v2y;
+            }
+        }
     }
     out.a = float(md - b * mx - c * my);
     out.b = float(b);
@@ -533,32 +594,34 @@ inline void rasterizeStrokeMask(const float *edt, int w, int h, const BBox &bb, 
 }
 
 // Film/tape depth field D(x,y) over the stroke bbox, same query API as
-// DepthField (at()/cellDepth()/gridSize()/min/max/mean) plus the tape
-// classification (rejected()/accepted()/seedCount()/cellClass()/bridgeAtPixel())
-// the bridge-fill sampler needs. Deterministic: fixed Dijkstra tie-breaks
-// (smallest cumulative geodesic distance, then smallest cell index, then
-// smallest predecessor index) and a fixed Jacobi sweep order, so re-committing
-// the same stroke yields the identical field.
+// DepthField (at()/cellDepth()/gridSize()/min/max/mean) plus the patch
+// classification (patchCount()/shadowedCount()/spanCells()/cellClass()/
+// bridgeAtPixel()) the bridge-fill sampler and the glue/tape log need.
+// Deterministic: density-ordered extraction with raster tie-breaks, fixed
+// Dijkstra tie-breaks (smallest cumulative geodesic distance, then smallest
+// cell index), and a fixed Jacobi sweep order, so re-committing the same
+// stroke yields the identical field.
 //
 // Build inputs: the rasterised contact grid F/contactMask (as produced by
 // rasterizeContacts at the same R), the stroke mask downsampled to the grid
 // (rasterizeStrokeMask), the bbox, the scalar camera-plane prior Dcam, the
-// brush screen tolerance (px, for the seed-area threshold), the film reach
-// (px) and the candidate touch tolerance (world depth units; the caller
-// derives it from voxel/splat scales). With no seed components the field is
-// Dcam everywhere (the classic void case).
+// brush screen tolerance (px, for the patch-area threshold), the film reach
+// (px) and the contact touch tolerance (world depth units; the caller derives
+// it from voxel/splat scales). With no supported patches the field is Dcam
+// everywhere (the classic void case) and every contact is shadowed.
 class TapeField {
 public:
     void build(const std::vector<float> &F, const std::vector<uint8_t> &contactMask,
                const std::vector<uint8_t> &strokeMask, const BBox &bb, float Dcam, float brushTolPx,
                float reachPx, float touchTol) {
         bb_ = bb;
-        rejected_ = 0;
-        accepted_ = 0;
-        seedCount_ = 0;
+        patchCount_ = 0;
+        shadowedCount_ = 0;
+        spanCells_ = 0;
         bridgeCells_ = 0;
         anchorCells_ = 0;
         bridgeAreaPx2_ = 0.0f;
+        span_.clear();
         // Infer R from the contact grid (a perfect square); the commit passes
         // the 96x96 classic grid, gates may use smaller grids.
         int R = kGlueFieldGrid;
@@ -571,6 +634,7 @@ public:
         R_ = R;
         const size_t n = size_t(R_) * size_t(R_);
         D_.assign(n, Dcam);
+        span_.assign(n, 0);
         class_.assign(n, TapeCellClass::Outside);
         const bool ok = F.size() == n && contactMask.size() == n && strokeMask.size() == n &&
                         R_ >= 2;
@@ -588,281 +652,723 @@ public:
         // one pixel; treat its pitch as 1 px so areas/steps stay finite).
         const float pitchX = spanX > 0.0f ? spanX / float(R_ - 1) : 1.0f;
         const float pitchY = spanY > 0.0f ? spanY / float(R_ - 1) : 1.0f;
-        auto centreX = [&](int i) { return float(bb.x0) + (spanX > 0.0f ? spanX * float(i) / float(R_ - 1) : 0.0f); };
-        auto centreY = [&](int j) { return float(bb.y0) + (spanY > 0.0f ? spanY * float(j) / float(R_ - 1) : 0.0f); };
+        const float pitchMean = 0.5f * (pitchX + pitchY);
+        const float pitchMax = std::max(pitchX, pitchY);
         auto cellIdx = [&](int i, int j) { return size_t(j) * size_t(R_) + size_t(i); };
-
-        // 1. Seed components: 4-connected components of contact ∩ mask cells,
-        //    in deterministic raster-scan order. A component is a seed when its
-        //    area (px^2, cell pitch from the bbox span) reaches
-        //    kTapeSeedAreaFrac brush footprints; smaller components are only
-        //    candidate contacts the film must touch-test.
-        std::vector<int> compId(n, -1);
-        std::vector<std::vector<int>> comps;
+        std::vector<float> centreXs(n), centreYs(n);
+        for (int j = 0; j < R_; ++j) {
+            const float cy = float(bb.y0) + (spanY > 0.0f ? spanY * float(j) / float(R_ - 1) : 0.0f);
+            for (int i = 0; i < R_; ++i) {
+                const float cx = float(bb.x0) + (spanX > 0.0f ? spanX * float(i) / float(R_ - 1) : 0.0f);
+                centreXs[cellIdx(i, j)] = cx;
+                centreYs[cellIdx(i, j)] = cy;
+            }
+        }
         const int ndx[4] = {-1, 1, 0, 0};
         const int ndy[4] = {0, 0, -1, 1};
-        for (int j = 0; j < R_; ++j) {
-            for (int i = 0; i < R_; ++i) {
-                const size_t c = cellIdx(i, j);
-                if (!contactMask[c] || !strokeMask[c] || compId[c] >= 0)
+        const float kInf = std::numeric_limits<float>::infinity();
+        const float tolBrush = std::max(brushTolPx, 1e-3f);
+        const float tolGrow = std::max(touchTol, 1e-6f);
+        const float cellAreaPx2 = pitchX * pitchY;
+
+        std::vector<char> contactInMask(n, 0);
+        for (size_t c = 0; c < n; ++c)
+            contactInMask[c] = (contactMask[c] && strokeMask[c]) ? 1 : 0;
+
+        // Incremental least-squares plane fit (same centred normal equations
+        // as detail::fitTapePlane, aggregated so growth can refit in O(1)).
+        struct FitAcc {
+            double n = 0.0, sx = 0.0, sy = 0.0, sd = 0.0;
+            double sxx = 0.0, sxy = 0.0, syy = 0.0, sxd = 0.0, syd = 0.0;
+            void add(float x, float y, float d) {
+                n += 1.0;
+                sx += double(x);
+                sy += double(y);
+                sd += double(d);
+                sxx += double(x) * double(x);
+                sxy += double(x) * double(y);
+                syy += double(y) * double(y);
+                sxd += double(x) * double(d);
+                syd += double(y) * double(d);
+            }
+            bool plane(TapePlane &out) const {
+                if (n <= 0.0)
+                    return false;
+                const double mx = sx / n, my = sy / n, md = sd / n;
+                const double cxx = sxx - n * mx * mx;
+                const double cxy = sxy - n * mx * my;
+                const double cyy = syy - n * my * my;
+                const double cxd = sxd - n * mx * md;
+                const double cyd = syd - n * my * md;
+                // Eigen-pseudoinverse (as in detail::fitTapePlane): keep the
+                // supported-axis slope, drop the unsupported across-axis one.
+                double b = 0.0, cv = 0.0;
+                {
+                    const double disc =
+                        std::sqrt(std::max(0.0, (cxx - cyy) * (cxx - cyy) + 4.0 * cxy * cxy));
+                    const double lam1 = std::max(0.0, 0.5 * (cxx + cyy + disc));
+                    const double lam2 = std::max(0.0, 0.5 * (cxx + cyy - disc));
+                    double ax = cxy, ay = lam1 - cxx;
+                    double bx = lam1 - cyy, by = cxy;
+                    const double na = ax * ax + ay * ay;
+                    const double nb = bx * bx + by * by;
+                    if (nb > na) {
+                        ax = bx;
+                        ay = by;
+                    }
+                    const double nrm = std::sqrt(std::max(na, nb));
+                    double v1x = 1.0, v1y = 0.0;
+                    if (nrm > 1e-12) {
+                        v1x = ax / nrm;
+                        v1y = ay / nrm;
+                    }
+                    const double v2x = -v1y, v2y = v1x;
+                    if (lam1 > 0.0) {
+                        const double g1 = (v1x * cxd + v1y * cyd) / lam1;
+                        b += g1 * v1x;
+                        cv += g1 * v1y;
+                        if (lam2 > lam1 * 1e-9) {
+                            const double g2 = (v2x * cxd + v2y * cyd) / lam2;
+                            b += g2 * v2x;
+                            cv += g2 * v2y;
+                        }
+                    }
+                }
+                out.a = float(md - b * mx - cv * my);
+                out.b = float(b);
+                out.c = float(cv);
+                return true;
+            }
+        };
+
+        // Support covariance (mean centred moments, px^2) and its eigenbasis.
+        struct PatchStats {
+            double mx = 0.0, my = 0.0, md = 0.0;
+            double lam1 = 0.0, lam2 = 0.0; // eigenvalues, lam1 >= lam2 >= 0
+            double v1x = 1.0, v1y = 0.0;   // unit eigenvector for lam1
+            double v2x = 0.0, v2y = 1.0;   // unit eigenvector for lam2
+        };
+        auto computeStats = [&](const std::vector<int> &cells, PatchStats &st) {
+            const double m = double(std::max<size_t>(cells.size(), 1));
+            double mx = 0.0, my = 0.0, md = 0.0;
+            for (int cell : cells) {
+                mx += double(centreXs[size_t(cell)]);
+                my += double(centreYs[size_t(cell)]);
+                md += double(F[size_t(cell)]);
+            }
+            mx /= m;
+            my /= m;
+            md /= m;
+            double sxx = 0.0, sxy = 0.0, syy = 0.0;
+            for (int cell : cells) {
+                const double dx = double(centreXs[size_t(cell)]) - mx;
+                const double dy = double(centreYs[size_t(cell)]) - my;
+                sxx += dx * dx;
+                sxy += dx * dy;
+                syy += dy * dy;
+            }
+            sxx /= m;
+            sxy /= m;
+            syy /= m;
+            const double disc = std::sqrt(std::max(0.0, (sxx - syy) * (sxx - syy) + 4.0 * sxy * sxy));
+            st.mx = mx;
+            st.my = my;
+            st.md = md;
+            st.lam1 = std::max(0.0, 0.5 * (sxx + syy + disc));
+            st.lam2 = std::max(0.0, 0.5 * (sxx + syy - disc));
+            double ax = sxy, ay = st.lam1 - sxx;
+            double bx = st.lam1 - syy, by = sxy;
+            const double na = ax * ax + ay * ay;
+            const double nb = bx * bx + by * by;
+            if (nb > na) {
+                ax = bx;
+                ay = by;
+            }
+            const double nrm = std::sqrt(std::max(na, nb));
+            if (nrm > 1e-12) {
+                st.v1x = ax / nrm;
+                st.v1y = ay / nrm;
+            } else {
+                st.v1x = 1.0;
+                st.v1y = 0.0;
+            }
+            st.v2x = -st.v1y;
+            st.v2y = st.v1x;
+        };
+        // Shrink the gradient along poorly supported covariance axes toward 0
+        // (line-like supports keep their along-line slope; point-like supports
+        // collapse to a flat plane through the mean depth). The intercept is
+        // re-anchored so the plane still passes through (mx, my, md).
+        auto regularizePlane = [&](const PatchStats &st, TapePlane &plane) {
+            const double reg =
+                double(kTapePatchEigenRegFrac) * double(pitchMean) * double(pitchMean);
+            double shrink1 = 1.0, shrink2 = 1.0;
+            const bool pointLike = st.lam1 <= reg;
+            if (pointLike) {
+                shrink1 = st.lam1 / (st.lam1 + reg);
+                shrink2 = st.lam2 / (st.lam2 + reg);
+            } else if (st.lam1 > 0.0 && st.lam2 < 0.25 * st.lam1) {
+                shrink2 = st.lam2 / (st.lam2 + reg);
+            } else {
+                return;
+            }
+            const double g1 = double(plane.b) * st.v1x + double(plane.c) * st.v1y;
+            const double g2 = double(plane.b) * st.v2x + double(plane.c) * st.v2y;
+            const double nb = (g1 * shrink1) * st.v1x + (g2 * shrink2) * st.v2x;
+            const double nc = (g1 * shrink1) * st.v1y + (g2 * shrink2) * st.v2y;
+            plane.b = float(nb);
+            plane.c = float(nc);
+            plane.a = float(st.md - nb * st.mx - nc * st.my);
+        };
+
+        struct Patch {
+            TapePlane plane;
+            PatchStats stats;
+            std::vector<int> cells; // support cells, raster order
+            float areaPx2 = 0.0f;
+            float reachPx = 0.0f; // eligibility reach (tiny for point-like)
+        };
+        auto makePatch = [&](const std::vector<int> &cells) {
+            Patch p;
+            p.cells = cells;
+            p.areaPx2 = float(cells.size()) * cellAreaPx2;
+            FitAcc acc;
+            for (int cell : cells)
+                acc.add(centreXs[size_t(cell)], centreYs[size_t(cell)], F[size_t(cell)]);
+            acc.plane(p.plane);
+            computeStats(p.cells, p.stats);
+            regularizePlane(p.stats, p.plane);
+            p.reachPx = reachPx;
+            const double reg =
+                double(kTapePatchEigenRegFrac) * double(pitchMean) * double(pitchMean);
+            if (p.stats.lam1 <= reg)
+                p.reachPx = std::min(reachPx, 2.0f * pitchMax); // point-like: tiny domain
+            return p;
+        };
+
+        // 1. Planar patch extraction. Seed order: support density (contact
+        //    neighbours in a brush-radius window) descending, raster index
+        //    tie-break. No RNG.
+        std::vector<int> seedOrder;
+        {
+            const int radI = std::max(1, int(std::ceil(double(tolBrush) / double(pitchX))));
+            const int radJ = std::max(1, int(std::ceil(double(tolBrush) / double(pitchY))));
+            std::vector<int> density(n, 0);
+            for (int j = 0; j < R_; ++j) {
+                for (int i = 0; i < R_; ++i) {
+                    const size_t c = cellIdx(i, j);
+                    if (!contactInMask[c])
+                        continue;
+                    int cnt = 0;
+                    for (int dj = -radJ; dj <= radJ; ++dj) {
+                        const int nj = j + dj;
+                        if (nj < 0 || nj >= R_)
+                            continue;
+                        for (int di = -radI; di <= radI; ++di) {
+                            const int ni = i + di;
+                            if (ni < 0 || ni >= R_)
+                                continue;
+                            if (contactInMask[cellIdx(ni, nj)])
+                                ++cnt;
+                        }
+                    }
+                    density[c] = cnt;
+                    seedOrder.push_back(int(c));
+                }
+            }
+            std::sort(seedOrder.begin(), seedOrder.end(), [&](int a, int b) {
+                if (density[size_t(a)] != density[size_t(b)])
+                    return density[size_t(a)] > density[size_t(b)];
+                return a < b;
+            });
+        }
+
+        const float kPi = 3.14159265358979323846f;
+        const float patchAreaPx2 = kTapePatchMinAreaFrac * kPi * tolBrush * tolBrush;
+        std::vector<char> assigned(n, 0), seedDead(n, 0);
+        std::vector<Patch> patches;
+        const int growR = kTapePatchGrowRadiusCells;
+        for (int seed : seedOrder) {
+            if (assigned[size_t(seed)] || seedDead[size_t(seed)])
+                continue;
+            const int si = seed % R_, sj = seed / R_;
+            // Initial plane: contacts in a local window around the seed.
+            std::vector<char> inWindow(n, 0);
+            FitAcc winAcc;
+            for (int dj = -growR; dj <= growR; ++dj) {
+                const int nj = sj + dj;
+                if (nj < 0 || nj >= R_)
                     continue;
-                const int id = int(comps.size());
-                std::vector<int> cells;
-                std::vector<int> stack{int(c)};
-                compId[c] = id;
+                for (int di = -growR; di <= growR; ++di) {
+                    const int ni = si + di;
+                    if (ni < 0 || ni >= R_ || di * di + dj * dj > growR * growR)
+                        continue;
+                    const size_t nc = cellIdx(ni, nj);
+                    if (contactInMask[nc] && !assigned[nc]) {
+                        inWindow[nc] = 1;
+                        winAcc.add(centreXs[nc], centreYs[nc], F[nc]);
+                    }
+                }
+            }
+            TapePlane windowPlane;
+            const bool haveWindow = winAcc.plane(windowPlane);
+            // Core: the seed-connected window contacts agreeing with the
+            // window plane. A step edge inside the window stops the core at
+            // the step; a core smaller than a plane fit falls back to a flat
+            // plane through the seed (its own surface then grows cell by cell).
+            std::vector<char> inPatch(n, 0);
+            inPatch[size_t(seed)] = 1;
+            int coreSize = 1;
+            if (haveWindow) {
+                std::vector<int> stack{seed};
                 while (!stack.empty()) {
                     const int cur = stack.back();
                     stack.pop_back();
-                    cells.push_back(cur);
                     const int ci = cur % R_, cj = cur / R_;
                     for (int k = 0; k < 4; ++k) {
                         const int ni = ci + ndx[k], nj = cj + ndy[k];
                         if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
                             continue;
                         const size_t nc = cellIdx(ni, nj);
-                        if (contactMask[nc] && strokeMask[nc] && compId[nc] < 0) {
-                            compId[nc] = id;
-                            stack.push_back(int(nc));
-                        }
+                        if (!inWindow[nc] || inPatch[nc])
+                            continue;
+                        if (std::fabs(F[nc] - windowPlane.eval(centreXs[nc], centreYs[nc])) > tolGrow)
+                            continue;
+                        inPatch[nc] = 1;
+                        ++coreSize;
+                        stack.push_back(int(nc));
                     }
                 }
-                comps.push_back(std::move(cells));
             }
-        }
-        const float tol = std::max(brushTolPx, 1e-3f);
-        const float kPi = 3.14159265358979323846f;
-        const float footprintPx2 = kPi * tol * tol;
-        const float seedAreaPx2 = kTapeSeedAreaFrac * footprintPx2;
-        const float cellAreaPx2 = pitchX * pitchY;
-
-        // 2. Seed planes: least-squares plane per seed component.
-        std::vector<char> isSeedCell(n, 0);
-        std::vector<int> compSeedIdx(comps.size(), -1);
-        std::vector<TapePlane> seedPlanes;
-        for (size_t cid = 0; cid < comps.size(); ++cid) {
-            const float areaPx2 = float(comps[cid].size()) * cellAreaPx2;
-            if (areaPx2 + 1e-6f < seedAreaPx2)
-                continue; // candidate-only component
-            std::vector<float> xs, ys, ds;
-            xs.reserve(comps[cid].size());
-            ys.reserve(comps[cid].size());
-            ds.reserve(comps[cid].size());
-            for (int cell : comps[cid]) {
-                isSeedCell[size_t(cell)] = 1;
-                xs.push_back(centreX(cell % R_));
-                ys.push_back(centreY(cell / R_));
-                ds.push_back(F[size_t(cell)]);
+            FitAcc acc;
+            if (coreSize >= 3) {
+                for (size_t c = 0; c < n; ++c)
+                    if (inPatch[c])
+                        acc.add(centreXs[c], centreYs[c], F[c]);
+            } else {
+                std::fill(inPatch.begin(), inPatch.end(), 0);
+                inPatch[size_t(seed)] = 1;
+                acc.add(centreXs[size_t(seed)], centreYs[size_t(seed)], F[size_t(seed)]);
             }
             TapePlane plane;
-            detail::fitTapePlane(xs, ys, ds, plane); // flat mean when degenerate
-            compSeedIdx[cid] = int(seedPlanes.size());
-            seedPlanes.push_back(plane);
+            acc.plane(plane);
+            // Region-grow 4-connected contact cells through the mask with
+            // residual |F - plane| <= tolGrow, refitting as cells are agreed
+            // (raster sweeps, so the order is deterministic).
+            bool added = true;
+            while (added) {
+                added = false;
+                for (int j = 0; j < R_; ++j) {
+                    for (int i = 0; i < R_; ++i) {
+                        const size_t c = cellIdx(i, j);
+                        if (!contactInMask[c] || assigned[c] || inPatch[c])
+                            continue;
+                        bool frontier = false;
+                        for (int k = 0; k < 4; ++k) {
+                            const int ni = i + ndx[k], nj = j + ndy[k];
+                            if (ni >= 0 && ni < R_ && nj >= 0 && nj < R_ && inPatch[cellIdx(ni, nj)]) {
+                                frontier = true;
+                                break;
+                            }
+                        }
+                        if (!frontier)
+                            continue;
+                        if (std::fabs(F[c] - plane.eval(centreXs[c], centreYs[c])) > tolGrow)
+                            continue;
+                        inPatch[c] = 1;
+                        acc.add(centreXs[c], centreYs[c], F[c]);
+                        acc.plane(plane);
+                        added = true;
+                    }
+                }
+            }
+            std::vector<int> candCells;
+            for (size_t c = 0; c < n; ++c)
+                if (inPatch[c])
+                    candCells.push_back(int(c));
+            Patch cand = makePatch(candCells);
+            const bool accept = candCells.size() >= 3 && cand.areaPx2 + 1e-6f >= patchAreaPx2 &&
+                                cand.stats.lam1 > 0.0;
+            if (!accept) {
+                // Unassigned (shadowed/inlier candidate only): no patch, no
+                // constraint. Its cells never seed again, but a later patch
+                // grown from elsewhere may still absorb them.
+                for (int cell : candCells)
+                    seedDead[size_t(cell)] = 1;
+                continue;
+            }
+            for (int cell : candCells)
+                assigned[size_t(cell)] = 1;
+            patches.push_back(std::move(cand));
         }
-        seedCount_ = int(seedPlanes.size());
-        if (seedPlanes.empty()) {
-            // No seeds: the film never starts; Dcam everywhere (void case).
+
+        // 2. Merge patches whose planes coincide (within the touch tolerance)
+        //    over the union of their supports, gradient closeness included.
+        //    Distinct intersecting planes deviate over the union and stay
+        //    separate facets (the envelope creases at their intersection).
+        auto planesCoincide = [&](const Patch &A, const Patch &B) {
+            double maxDev = 0.0;
+            for (int cell : A.cells) {
+                const size_t c = size_t(cell);
+                maxDev = std::max(maxDev,
+                                  std::fabs(double(A.plane.eval(centreXs[c], centreYs[c])) -
+                                            double(B.plane.eval(centreXs[c], centreYs[c]))));
+            }
+            for (int cell : B.cells) {
+                const size_t c = size_t(cell);
+                maxDev = std::max(maxDev,
+                                  std::fabs(double(A.plane.eval(centreXs[c], centreYs[c])) -
+                                            double(B.plane.eval(centreXs[c], centreYs[c]))));
+            }
+            if (maxDev > double(tolGrow))
+                return false;
+            const double dx = B.stats.mx - A.stats.mx;
+            const double dy = B.stats.my - A.stats.my;
+            const double len = std::sqrt(dx * dx + dy * dy) +
+                               std::sqrt(std::max(0.0, A.stats.lam1)) +
+                               std::sqrt(std::max(0.0, B.stats.lam1));
+            const double gradDev =
+                (std::fabs(double(A.plane.b) - double(B.plane.b)) +
+                 std::fabs(double(A.plane.c) - double(B.plane.c))) *
+                len;
+            return gradDev <= double(tolGrow);
+        };
+        {
+            std::vector<char> mark(n, 0);
+            bool mergedAny = true;
+            while (mergedAny) {
+                mergedAny = false;
+                for (size_t pi = 0; pi < patches.size() && !mergedAny; ++pi) {
+                    for (size_t pj = pi + 1; pj < patches.size() && !mergedAny; ++pj) {
+                        if (!planesCoincide(patches[pi], patches[pj]))
+                            continue;
+                        std::vector<int> touched;
+                        for (int cell : patches[pi].cells)
+                            if (!mark[size_t(cell)]) {
+                                mark[size_t(cell)] = 1;
+                                touched.push_back(cell);
+                            }
+                        for (int cell : patches[pj].cells)
+                            if (!mark[size_t(cell)]) {
+                                mark[size_t(cell)] = 1;
+                                touched.push_back(cell);
+                            }
+                        std::vector<int> unionCells;
+                        for (size_t c = 0; c < n; ++c)
+                            if (mark[c])
+                                unionCells.push_back(int(c));
+                        for (int cell : touched)
+                            mark[size_t(cell)] = 0;
+                        Patch merged = makePatch(unionCells);
+                        patches[pi] = std::move(merged);
+                        patches.erase(patches.begin() + int(pj));
+                        mergedAny = true;
+                    }
+                }
+            }
+        }
+
+        // Deterministic cap by support area descending (raster tie-break);
+        // capped-out patches' contacts become unassigned again.
+        if (int(patches.size()) > kTapeMaxPatches) {
+            std::vector<int> order(patches.size());
+            for (size_t i = 0; i < patches.size(); ++i)
+                order[i] = int(i);
+            std::sort(order.begin(), order.end(), [&](int a, int b) {
+                if (patches[size_t(a)].areaPx2 != patches[size_t(b)].areaPx2)
+                    return patches[size_t(a)].areaPx2 > patches[size_t(b)].areaPx2;
+                return patches[size_t(a)].cells.front() < patches[size_t(b)].cells.front();
+            });
+            std::vector<char> keep(patches.size(), 0);
+            for (int i = 0; i < kTapeMaxPatches; ++i)
+                keep[size_t(order[size_t(i)])] = 1;
+            std::vector<Patch> kept;
+            for (size_t i = 0; i < patches.size(); ++i)
+                if (keep[i])
+                    kept.push_back(std::move(patches[i]));
+            patches = std::move(kept);
+        }
+        patchCount_ = int(patches.size());
+
+        std::fill(assigned.begin(), assigned.end(), 0);
+        std::vector<char> isSupport(n, 0);
+        std::vector<int> supportPatch(n, -1);
+        for (size_t pi = 0; pi < patches.size(); ++pi) {
+            for (int cell : patches[pi].cells) {
+                assigned[size_t(cell)] = 1;
+                isSupport[size_t(cell)] = 1;
+                supportPatch[size_t(cell)] = int(pi);
+            }
+        }
+        for (size_t c = 0; c < n; ++c)
+            if (contactInMask[c] && !assigned[c])
+                ++shadowedCount_;
+
+        if (patches.empty()) {
             for (size_t c = 0; c < n; ++c)
                 class_[c] = strokeMask[c] ? TapeCellClass::Unclaimed : TapeCellClass::Outside;
             stats(Dcam);
             return;
         }
 
-        // 3. Multi-source Dijkstra over mask cells (4-neighbour, cost = cell
-        //    pitch in px). Each cell is claimed by the front with the smallest
-        //    cumulative geodesic distance from its seed; ties break by cell
-        //    index (priority queue) and then by predecessor index (relaxation).
-        //    The claiming lineage carries its anchor plane and s = geodesic
-        //    distance since the last anchor on that path.
-        const float kInf = std::numeric_limits<float>::infinity();
-        std::vector<float> bestDist(n, kInf), sinceAnchor(n, kInf);
-        std::vector<int> owner(n, -1), pred(n, -1);
-        std::vector<TapePlane> planes(n);
-        std::vector<char> claimed(n, 0), anchor(n, 0), bridge(n, 0);
-        struct Entry {
+        // 3. Support entities: 4-connected clusters of each patch's support
+        //    (a merged patch may own several clusters separated by gaps).
+        struct Entity {
+            int patch = -1;
+            std::vector<int> cells;
+        };
+        std::vector<Entity> entities;
+        {
+            std::vector<char> seen(n, 0);
+            for (size_t pi = 0; pi < patches.size(); ++pi) {
+                for (int startCell : patches[pi].cells) {
+                    if (seen[size_t(startCell)])
+                        continue;
+                    Entity e;
+                    e.patch = int(pi);
+                    std::vector<int> stack{startCell};
+                    seen[size_t(startCell)] = 1;
+                    while (!stack.empty()) {
+                        const int cur = stack.back();
+                        stack.pop_back();
+                        e.cells.push_back(cur);
+                        const int ci = cur % R_, cj = cur / R_;
+                        for (int k = 0; k < 4; ++k) {
+                            const int ni = ci + ndx[k], nj = cj + ndy[k];
+                            if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
+                                continue;
+                            const size_t nc = cellIdx(ni, nj);
+                            if (!seen[nc] && supportPatch[nc] == int(pi)) {
+                                seen[nc] = 1;
+                                stack.push_back(int(nc));
+                            }
+                        }
+                    }
+                    std::sort(e.cells.begin(), e.cells.end());
+                    entities.push_back(std::move(e));
+                }
+            }
+        }
+        const int E = int(entities.size());
+
+        // 3b. Geodesic distance per entity through mask cells only
+        //     (multi-source Dijkstra, cost = cell pitch px, deterministic
+        //     tie-break by cell index).
+        struct DistEntry {
             float dist;
             int cell;
         };
-        struct EntryCmp {
-            bool operator()(const Entry &a, const Entry &b) const {
+        struct DistCmp {
+            bool operator()(const DistEntry &a, const DistEntry &b) const {
                 if (a.dist != b.dist)
                     return a.dist > b.dist; // min-heap
-                return a.cell > b.cell;     // tie-break by cell index
+                return a.cell > b.cell;
             }
         };
-        std::priority_queue<Entry, std::vector<Entry>, EntryCmp> pq;
-        for (size_t cid = 0; cid < comps.size(); ++cid) {
-            const int sidx = compSeedIdx[cid];
-            if (sidx < 0)
-                continue;
-            for (int cell : comps[cid]) {
-                const size_t c = size_t(cell);
-                bestDist[c] = 0.0f;
-                sinceAnchor[c] = 0.0f;
-                owner[c] = sidx;
-                planes[c] = seedPlanes[size_t(sidx)];
-                pq.push(Entry{0.0f, cell});
+        std::vector<std::vector<float>> entDist(size_t(E), std::vector<float>(n, kInf));
+        for (int e = 0; e < E; ++e) {
+            std::priority_queue<DistEntry, std::vector<DistEntry>, DistCmp> pq;
+            for (int cell : entities[size_t(e)].cells) {
+                entDist[size_t(e)][size_t(cell)] = 0.0f;
+                pq.push(DistEntry{0.0f, cell});
+            }
+            while (!pq.empty()) {
+                const DistEntry cur = pq.top();
+                pq.pop();
+                if (cur.dist != entDist[size_t(e)][size_t(cur.cell)])
+                    continue;
+                const int ci = cur.cell % R_, cj = cur.cell / R_;
+                for (int k = 0; k < 4; ++k) {
+                    const int ni = ci + ndx[k], nj = cj + ndy[k];
+                    if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
+                        continue;
+                    const size_t nc = cellIdx(ni, nj);
+                    if (!strokeMask[nc])
+                        continue;
+                    const float step = ndx[k] != 0 ? pitchX : pitchY;
+                    const float nd = cur.dist + step;
+                    if (nd < entDist[size_t(e)][nc] - 1e-6f) {
+                        entDist[size_t(e)][nc] = nd;
+                        pq.push(DistEntry{nd, int(nc)});
+                    }
+                }
+            }
+        }
+        // Geodesic support-to-support distances between entity pairs.
+        std::vector<std::vector<float>> pairDist(size_t(E), std::vector<float>(size_t(E), kInf));
+        for (int a = 0; a < E; ++a) {
+            pairDist[size_t(a)][size_t(a)] = 0.0f;
+            for (int b = a + 1; b < E; ++b) {
+                float best = kInf;
+                for (int cell : entities[size_t(b)].cells)
+                    best = std::min(best, entDist[size_t(a)][size_t(cell)]);
+                pairDist[size_t(a)][size_t(b)] = best;
+                pairDist[size_t(b)][size_t(a)] = best;
             }
         }
 
-        while (!pq.empty()) {
-            const Entry e = pq.top();
-            pq.pop();
-            const int cell = e.cell;
-            const size_t c = size_t(cell);
-            if (claimed[c] || e.dist != bestDist[c])
-                continue; // stale queue entry
-            claimed[c] = 1;
-            const int i = cell % R_, j = cell / R_;
-            if (isSeedCell[c]) {
-                anchor[c] = 1;
-                sinceAnchor[c] = 0.0f;
-            } else if (contactMask[c]) {
-                // 4. Candidate touch test against the claiming front's plane.
-                const float cx = centreX(i), cy = centreY(j);
-                const float dpred = planes[c].eval(cx, cy);
-                if (F[c] >= dpred - touchTol) {
-                    // Accept: reset s and refit/extend the plane from the
-                    // accepted contacts near the candidate (the candidate
-                    // itself included); fallback keeps the previous gradient
-                    // and shifts the intercept through the candidate depth.
-                    anchor[c] = 1;
-                    ++accepted_;
-                    sinceAnchor[c] = 0.0f;
-                    std::vector<float> xs, ys, ds;
-                    for (int dj = -kTapeRefitRadiusCells; dj <= kTapeRefitRadiusCells; ++dj) {
-                        const int nj = j + dj;
-                        if (nj < 0 || nj >= R_)
-                            continue;
-                        for (int di = -kTapeRefitRadiusCells; di <= kTapeRefitRadiusCells; ++di) {
-                            const int ni = i + di;
-                            if (ni < 0 || ni >= R_)
-                                continue;
-                            const size_t nc = cellIdx(ni, nj);
-                            const bool isCand = nc == c;
-                            if (!isCand && !(anchor[nc] && contactMask[nc]))
-                                continue;
-                            xs.push_back(centreX(ni));
-                            ys.push_back(centreY(nj));
-                            ds.push_back(F[nc]);
-                        }
+        // 4. Frontmost envelope. A patch is eligible at a cell when its
+        //    geodesic distance is within its reach, or when the cell lies on
+        //    a geodesic span between two supports (dA + dB <= dist(A,B) for
+        //    some entity pair — different patches or distinct clusters of one
+        //    merged patch). P = max over eligible planes; no eligible patch
+        //    leaves the cell to the tail relaxation below.
+        std::vector<char> hasEligible(n, 0);
+        std::vector<float> envelope(n, Dcam);
+        std::vector<float> muTail(n, 0.0f);
+        const int P = int(patches.size());
+        {
+            std::vector<char> patchElig(static_cast<size_t>(P));
+            std::vector<float> patchDist(static_cast<size_t>(P));
+            const float tailRampDenom = std::max(reachPx * 0.5f, 2.0f * pitchMax);
+            for (size_t c = 0; c < n; ++c) {
+                if (!strokeMask[c])
+                    continue;
+                std::fill(patchElig.begin(), patchElig.end(), 0);
+                std::fill(patchDist.begin(), patchDist.end(), kInf);
+                int nearE1 = -1, nearE2 = -1;
+                float nd1 = kInf, nd2 = kInf;
+                for (int e = 0; e < E; ++e) {
+                    const float d = entDist[size_t(e)][c];
+                    const int pi = entities[size_t(e)].patch;
+                    if (d < patchDist[size_t(pi)])
+                        patchDist[size_t(pi)] = d;
+                    if (d < nd1) {
+                        nd2 = nd1;
+                        nearE2 = nearE1;
+                        nd1 = d;
+                        nearE1 = e;
+                    } else if (d < nd2) {
+                        nd2 = d;
+                        nearE2 = e;
                     }
-                    TapePlane refit;
-                    if (xs.size() >= 3 && detail::fitTapePlane(xs, ys, ds, refit)) {
-                        planes[c] = refit;
-                    } else {
-                        TapePlane p = planes[c];
-                        p.a = F[c] - p.b * cx - p.c * cy;
-                        planes[c] = p;
-                    }
+                }
+                bool span = false;
+                auto onSpan = [&](int a, int b) {
+                    const float pd = pairDist[size_t(a)][size_t(b)];
+                    if (!std::isfinite(pd))
+                        return false;
+                    const float da = entDist[size_t(a)][c];
+                    const float db = entDist[size_t(b)][c];
+                    if (!std::isfinite(da) || !std::isfinite(db))
+                        return false;
+                    const float tolSpan = 1e-3f + 1e-4f * pd;
+                    if (da + db > pd + tolSpan)
+                        return false;
+                    span = true;
+                    patchElig[size_t(entities[size_t(a)].patch)] = 1;
+                    patchElig[size_t(entities[size_t(b)].patch)] = 1;
+                    return true;
+                };
+                if (E >= 2 && E <= 64) {
+                    for (int a = 0; a < E; ++a)
+                        for (int b = a + 1; b < E; ++b)
+                            onSpan(a, b);
+                } else if (nearE2 >= 0) {
+                    onSpan(nearE1, nearE2);
+                }
+                span_[c] = span ? 1 : 0;
+                for (int pi = 0; pi < P; ++pi)
+                    if (patchDist[size_t(pi)] <= patches[size_t(pi)].reachPx)
+                        patchElig[size_t(pi)] = 1;
+                bool any = false;
+                float best = Dcam;
+                float dNear = kInf;
+                for (int pi = 0; pi < P; ++pi) {
+                    dNear = std::min(dNear, patchDist[size_t(pi)]);
+                    if (!patchElig[size_t(pi)])
+                        continue;
+                    const float v = patches[size_t(pi)].plane.eval(centreXs[c], centreYs[c]);
+                    if (!std::isfinite(v))
+                        continue;
+                    if (!any || v > best)
+                        best = v;
+                    any = true;
+                }
+                hasEligible[c] = any ? 1 : 0;
+                if (any) {
+                    envelope[c] = best;
                 } else {
-                    // Reject: the film passes in front of the point. Front state
-                    // (plane, s) is unchanged and the cell is never clamped to
-                    // its F below; the commit's per-sample front clamp still
-                    // guarantees never-behind on that sample's own ray.
-                    bridge[c] = 1;
-                    ++rejected_;
-                }
-            }
-            // Relax the 4-neighbours inside the mask in a fixed order.
-            for (int k = 0; k < 4; ++k) {
-                const int ni = i + ndx[k], nj = j + ndy[k];
-                if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
-                    continue;
-                const size_t nc = cellIdx(ni, nj);
-                if (claimed[nc] || !strokeMask[nc])
-                    continue;
-                const float step = ndx[k] != 0 ? pitchX : pitchY;
-                const float nd = bestDist[c] + step;
-                const float ns = anchor[c] ? step : sinceAnchor[c] + step;
-                // First reach (bestDist still inf; seed cells have dist 0 and
-                // pred -1, so they are never overwritten by a longer path), a
-                // strictly shorter path, or an equal path via a smaller
-                // predecessor index (deterministic tie-break).
-                const bool better =
-                    !std::isfinite(bestDist[nc]) || nd < bestDist[nc] - 1e-6f ||
-                    (std::fabs(nd - bestDist[nc]) <= 1e-6f && pred[nc] >= 0 && cell < pred[nc]);
-                if (better) {
-                    bestDist[nc] = nd;
-                    sinceAnchor[nc] = ns;
-                    owner[nc] = owner[c];
-                    pred[nc] = cell;
-                    planes[nc] = planes[c];
-                    pq.push(Entry{nd, int(nc)});
+                    // Tail: camera-plane pull ramping in beyond the reach
+                    // from the nearest support (geodesic). Span cells are
+                    // eligible by construction, so they never carry a pull
+                    // and the region between patches cannot dip to Dcam.
+                    float t = 1.0f;
+                    if (std::isfinite(dNear))
+                        t = std::max(0.0f, std::min(1.0f, (dNear - reachPx) / std::max(tailRampDenom, 1e-6f)));
+                    muTail[c] = kTapeTailMuMax * t * t * (3.0f - 2.0f * t);
                 }
             }
         }
 
-        // 5. Depth decay from the anchor plane toward Dcam over the reach:
-        //    w = 1 at s = 0, smoothstep to 0 at s = reachPx. Unclaimed mask
-        //    components (no reachable front) and outside cells stay Dcam.
+        // 5. Classification + initial field. Bridge cells are the eligible
+        //    span cells with no contact (the fill sampler draws only there);
+        //    outside-mask cells stay Dcam (no leak).
         for (size_t c = 0; c < n; ++c) {
             if (!strokeMask[c]) {
                 class_[c] = TapeCellClass::Outside;
                 continue;
             }
-            if (!claimed[c]) {
-                class_[c] = TapeCellClass::Unclaimed;
-                continue;
+            if (span_[c]) {
+                ++spanCells_;
+                if (!contactMask[c])
+                    class_[c] = TapeCellClass::Bridge;
             }
-            if (bridge[c]) {
-                class_[c] = TapeCellClass::Bridge;
-            } else if (anchor[c]) {
+            if (isSupport[c]) {
                 class_[c] = TapeCellClass::Anchor;
-            } else {
-                class_[c] = TapeCellClass::Film;
+                ++anchorCells_;
+            } else if (class_[c] != TapeCellClass::Bridge) {
+                class_[c] = hasEligible[c] ? TapeCellClass::Film : TapeCellClass::Unclaimed;
             }
-            const int i = int(c % size_t(R_)), j = int(c / size_t(R_));
-            const float dpred = planes[c].eval(centreX(i), centreY(j));
-            float w = 0.0f;
-            if (anchor[c]) {
-                w = 1.0f;
-            } else if (reachPx > 1e-6f) {
-                const float t = std::max(0.0f, std::min(1.0f, sinceAnchor[c] / reachPx));
-                w = 1.0f - t * t * (3.0f - 2.0f * t); // 1 - smoothstep(t)
+            if (class_[c] == TapeCellClass::Bridge) {
+                ++bridgeCells_;
+                bridgeAreaPx2_ += cellAreaPx2;
             }
-            D_[c] = w * dpred + (1.0f - w) * Dcam;
+            if (hasEligible[c])
+                D_[c] = envelope[c];
         }
 
-        // 6. Light smoothing: a few Jacobi passes over claimed non-anchor mask
-        //    cells only (neighbours restricted to claimed mask cells, so the
-        //    blur never crosses the mask edge). Accepted-anchor cells are then
-        //    re-clamped D >= F; rejected bridge cells are deliberately not.
-        for (int it = 0; it < kTapeSmoothIters; ++it) {
+        // 6. Constrained smoothing: Jacobi relaxation over mask cells only
+        //    (outside-mask neighbours excluded, so nothing leaks through the
+        //    bbox background). Membrane term over in-mask neighbours; the
+        //    camera-plane pull applies only in tails (muTail, 0 on eligible
+        //    cells and spans); D >= F is clamped on patch-support cells after
+        //    every sweep, so supports keep their depth while creases between
+        //    facets round. Unassigned contacts are not clamped here — the
+        //    commit's per-sample front clamp remains their guarantee.
+        for (int it = 0; it < kTapeRelaxIters; ++it) {
             const std::vector<float> prev = D_;
+            std::vector<float> next = prev;
             for (int j = 0; j < R_; ++j) {
                 for (int i = 0; i < R_; ++i) {
                     const size_t c = cellIdx(i, j);
-                    if (!claimed[c] || anchor[c] || !strokeMask[c])
+                    if (!strokeMask[c])
                         continue;
                     float sum = 0.0f;
-                    int cnt = 0;
+                    int deg = 0;
                     for (int k = 0; k < 4; ++k) {
                         const int ni = i + ndx[k], nj = j + ndy[k];
                         if (ni < 0 || ni >= R_ || nj < 0 || nj >= R_)
                             continue;
                         const size_t nc = cellIdx(ni, nj);
-                        if (claimed[nc] && strokeMask[nc]) {
-                            sum += prev[nc];
-                            ++cnt;
-                        }
+                        if (!strokeMask[nc])
+                            continue;
+                        sum += prev[nc];
+                        ++deg;
                     }
-                    if (cnt > 0)
-                        D_[c] = prev[c] + kTapeSmoothBlend * (sum / float(cnt) - prev[c]);
+                    float candidate = prev[c];
+                    if (deg > 0) {
+                        candidate = (sum + muTail[c] * Dcam) / (float(deg) + muTail[c]);
+                    } else if (muTail[c] > 0.0f) {
+                        candidate = Dcam;
+                    }
+                    float v = prev[c] + kTapeRelaxBlend * (candidate - prev[c]);
+                    if (isSupport[c])
+                        v = std::max(v, F[c]);
+                    next[c] = v;
                 }
             }
-        }
-        for (size_t c = 0; c < n; ++c) {
-            if (anchor[c] && contactMask[c])
-                D_[c] = std::max(D_[c], F[c]);
-        }
-
-        for (size_t c = 0; c < n; ++c) {
-            if (class_[c] == TapeCellClass::Bridge) {
-                ++bridgeCells_;
-                bridgeAreaPx2_ += cellAreaPx2;
-            } else if (class_[c] == TapeCellClass::Anchor) {
-                ++anchorCells_;
-            }
+            D_.swap(next);
         }
         stats(Dcam);
     }
@@ -898,15 +1404,23 @@ public:
     float min() const { return min_; }
     float max() const { return max_; }
     float mean() const { return mean_; }
-    // Candidate contacts the claiming front rejected (behind its plane by more
-    // than the touch tolerance): the isolated "falhas" the film passed over.
-    int rejected() const { return rejected_; }
-    // Candidate contacts accepted as new anchors (s reset, plane refit).
-    int accepted() const { return accepted_; }
-    // Dense contact zones that seeded the film.
-    int seedCount() const { return seedCount_; }
+    // Supported planar patches that seeded the film.
+    int patchCount() const { return patchCount_; }
+    // Contact∩mask cells belonging to no accepted patch (sparse/shadowed
+    // contacts, kept only as per-sample front-clamp witnesses in the commit).
+    int shadowedCount() const { return shadowedCount_; }
+    // Mask cells lying on a geodesic span between two supports (distinct
+    // patches, or distinct clusters of one merged patch): eligible at their
+    // envelope depth regardless of the reach.
+    int spanCells() const { return spanCells_; }
     int bridgeCells() const { return bridgeCells_; }
     int anchorCells() const { return anchorCells_; }
+    bool isSpanCell(int i, int j) const {
+        if (span_.empty())
+            return false;
+        return span_[size_t(std::max(0, std::min(R_ - 1, j))) * size_t(R_) +
+                       size_t(std::max(0, std::min(R_ - 1, i)))] != 0;
+    }
     // Total bridge area in px^2 (bridge cells x pitchX*pitchY at build time).
     float bridgeAreaPx2() const { return bridgeAreaPx2_; }
 
@@ -914,7 +1428,7 @@ public:
         if (class_.empty())
             return TapeCellClass::Outside;
         return class_[size_t(std::max(0, std::min(R_ - 1, j))) * size_t(R_) +
-                     size_t(std::max(0, std::min(R_ - 1, i)))];
+                      size_t(std::max(0, std::min(R_ - 1, i)))];
     }
     bool isBridgeCell(int i, int j) const { return cellClass(i, j) == TapeCellClass::Bridge; }
     bool isAnchorCell(int i, int j) const { return cellClass(i, j) == TapeCellClass::Anchor; }
@@ -957,17 +1471,18 @@ private:
     std::vector<float> D_;
     std::vector<TapeCellClass> class_;
     float min_ = 0.0f, max_ = 0.0f, mean_ = 0.0f;
-    int rejected_ = 0;
-    int accepted_ = 0;
-    int seedCount_ = 0;
+    int patchCount_ = 0;
+    int shadowedCount_ = 0;
     int bridgeCells_ = 0;
     int anchorCells_ = 0;
+    int spanCells_ = 0;
+    std::vector<char> span_;
     float bridgeAreaPx2_ = 0.0f;
 };
 
-// Bridge-fill budget (plan Task 2): one extra splat per spacing^2 of bridge
-// area, spacing ~= kTapeBridgeFillSpacingFrac new-splat radii (px). The caller
-// additionally hard-bounds by the remaining per-stroke cap.
+// Bridge-fill budget: one extra splat per spacing^2 of bridge (contact-free
+// envelope span) area, spacing ~= kTapeBridgeFillSpacingFrac new-splat radii
+// (px). The caller additionally hard-bounds by the remaining per-stroke cap.
 inline int tapeBridgeFillBudget(float bridgeAreaPx2, float splatRadiusPx) {
     if (bridgeAreaPx2 <= 0.0f || splatRadiusPx <= 0.0f)
         return 0;
