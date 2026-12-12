@@ -1,6 +1,7 @@
 #include "context_panel.hpp"
 #include "collapsible_section.hpp"
 #include "palette_widget.hpp"
+#include "slider_row.hpp"
 #include "splat_config.hpp"
 
 #include <QButtonGroup>
@@ -11,7 +12,6 @@
 #include <QIcon>
 #include <QLabel>
 #include <QSignalBlocker>
-#include <QSlider>
 #include <QStackedWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -32,9 +32,9 @@ ContextPanel::ContextPanel(QWidget *parent)
     // their values; behaviour and layout are unchanged.
     struct BrushSliders
     {
-        QSlider *size = nullptr;
-        QSlider *hardness = nullptr;
-        QSlider *alpha = nullptr;
+        SliderRow *size = nullptr;
+        SliderRow *hardness = nullptr;
+        SliderRow *alpha = nullptr;
     };
     auto addBrushControls = [this](QWidget *page, QVBoxLayout *lay) -> BrushSliders {
         m_colorLabel = new QLabel(tr("Color"), page);
@@ -44,33 +44,30 @@ ContextPanel::ContextPanel(QWidget *parent)
         m_palettes.append(palette);
         connect(palette, &PaletteWidget::colorSelected, this, &ContextPanel::brushColorChanged);
 
-        m_sizeLabel = new QLabel(tr("Size"), page);
-        lay->addWidget(m_sizeLabel);
-        auto *sizeSlider = new QSlider(Qt::Horizontal, page);
+        auto *sizeSlider = new SliderRow(page);
+        sizeSlider->setLabel(tr("Size"));
         sizeSlider->setRange(1, 50);
         sizeSlider->setValue(8);
-        connect(sizeSlider, &QSlider::valueChanged, this, &ContextPanel::brushSizeChanged);
+        connect(sizeSlider, &SliderRow::valueChanged, this, &ContextPanel::brushSizeChanged);
         m_sizeSlider = sizeSlider;
         lay->addWidget(sizeSlider);
 
-        m_hardnessLabel = new QLabel(tr("Hardness"), page);
-        lay->addWidget(m_hardnessLabel);
-        auto *hardnessSlider = new QSlider(Qt::Horizontal, page);
+        auto *hardnessSlider = new SliderRow(page);
+        hardnessSlider->setLabel(tr("Hardness"));
         hardnessSlider->setRange(0, 100);
         hardnessSlider->setValue(70);
-        connect(hardnessSlider, &QSlider::valueChanged, this, [this](int v) {
+        connect(hardnessSlider, &SliderRow::valueChanged, this, [this](int v) {
             emit brushHardnessChanged(v / 100.0f);
             clearPresetSelection();
         });
         m_hardnessSlider = hardnessSlider;
         lay->addWidget(hardnessSlider);
 
-        m_alphaLabel = new QLabel(tr("Alpha"), page);
-        lay->addWidget(m_alphaLabel);
-        auto *alphaSlider = new QSlider(Qt::Horizontal, page);
+        auto *alphaSlider = new SliderRow(page);
+        alphaSlider->setLabel(tr("Alpha"));
         alphaSlider->setRange(0, 255);
         alphaSlider->setValue(255);
-        connect(alphaSlider, &QSlider::valueChanged, this, [this](int v) {
+        connect(alphaSlider, &SliderRow::valueChanged, this, [this](int v) {
             emit brushAlphaChanged(v);
             clearPresetSelection();
         });
@@ -87,44 +84,42 @@ ContextPanel::ContextPanel(QWidget *parent)
     splatLayout->setSpacing(6);
     const BrushSliders splatBrush = addBrushControls(splatPage, splatLayout);
 
-    // Depth (was Thickness): cloud depth. Slider 10..100 -> 0.10..1.0,
-    // default 50 (0.5). Scaled by refHalfWidth at commit, like the Spray mode.
-    m_depthLabel = new QLabel(tr("Depth"), splatPage);
-    splatLayout->addWidget(m_depthLabel);
-    m_depthSlider = new QSlider(Qt::Horizontal, splatPage);
-    m_depthSlider->setRange(10, 100);
-    m_depthSlider->setValue(50);
+    // Depth (was Thickness): cloud half-thickness in Size units, independent
+    // of Size. Slider 0..100, default 8 (preserves the old default look:
+    // radius 8 x thickness 0.5). Converted with one helper at commit.
+    m_depthSlider = new SliderRow(splatPage);
+    m_depthSlider->setLabel(tr("Depth"));
+    m_depthSlider->setRange(0, 100);
+    m_depthSlider->setValue(8);
     m_depthSlider->setToolTip(tr("Depth of the splat cloud (Spray thickness)."));
-    connect(m_depthSlider, &QSlider::valueChanged, this, [this](int v) {
-        emit brushThicknessChanged(v / 100.0f); // 10..100 -> 0.10..1.0
+    connect(m_depthSlider, &SliderRow::valueChanged, this, [this](int v) {
+        emit brushDepthChanged(v); // 0..100 logical px, Size-independent
         clearPresetSelection();
     });
     splatLayout->addWidget(m_depthSlider);
 
     // Fill: splat radius = fill * refHalfWidth. Slider 5..70 -> 0.05..0.70,
     // default 10 (0.10). Replaces the old fixed kSplatRadiusFactor.
-    m_fillLabel = new QLabel(tr("Fill"), splatPage);
-    splatLayout->addWidget(m_fillLabel);
-    m_fillSlider = new QSlider(Qt::Horizontal, splatPage);
+    m_fillSlider = new SliderRow(splatPage);
+    m_fillSlider->setLabel(tr("Fill"));
     m_fillSlider->setRange(5, 70);
     m_fillSlider->setValue(10);
     m_fillSlider->setToolTip(tr(
         "Splat fill (radius = fill * size). Low = dots; high = solid stroke."));
-    connect(m_fillSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_fillSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatFillChanged(v / 100.0f); // 5..70 -> 0.05..0.70
         clearPresetSelection();
     });
     splatLayout->addWidget(m_fillSlider);
 
     // Density: spray spacing / fuse. Slider 0..100 -> 0..1, default 50.
-    m_densityLabel = new QLabel(tr("Density"), splatPage);
-    splatLayout->addWidget(m_densityLabel);
-    m_densitySlider = new QSlider(Qt::Horizontal, splatPage);
+    m_densitySlider = new SliderRow(splatPage);
+    m_densitySlider->setLabel(tr("Density"));
     m_densitySlider->setRange(0, 100);
     m_densitySlider->setValue(50);
     m_densitySlider->setToolTip(tr(
         "Splat cloud density (0 = distinct; 100 = fuse/solidify)."));
-    connect(m_densitySlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_densitySlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatDensityChanged(v / 100.0f); // 0..100 -> 0..1
         clearPresetSelection();
     });
@@ -132,14 +127,13 @@ ContextPanel::ContextPanel(QWidget *parent)
 
     // Flow: per-dab opacity (opacity = alpha * flow). Slider 0..100 -> 0..1,
     // default 100 (1.0).
-    m_flowLabel = new QLabel(tr("Flow"), splatPage);
-    splatLayout->addWidget(m_flowLabel);
-    m_flowSlider = new QSlider(Qt::Horizontal, splatPage);
+    m_flowSlider = new SliderRow(splatPage);
+    m_flowSlider->setLabel(tr("Flow"));
     m_flowSlider->setRange(0, 100);
     m_flowSlider->setValue(100);
     m_flowSlider->setToolTip(tr(
         "Ink flow per dab (opacity = alpha * flow)."));
-    connect(m_flowSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_flowSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatFlowChanged(v / 100.0f); // 0..100 -> 0..1
         clearPresetSelection();
     });
@@ -149,14 +143,13 @@ ContextPanel::ContextPanel(QWidget *parent)
     // 0..1, default 25 (0.25). 0 = flat disk (shades the mass face); >0 = rounded
     // dab that reads as paint relief under the light. Baked per splat at
     // emission: changing it afterwards only affects new dabs.
-    m_reliefLabel = new QLabel(tr("Relief"), splatPage);
-    splatLayout->addWidget(m_reliefLabel);
-    m_reliefSlider = new QSlider(Qt::Horizontal, splatPage);
+    m_reliefSlider = new SliderRow(splatPage);
+    m_reliefSlider->setLabel(tr("Relief"));
     m_reliefSlider->setRange(0, 100);
     m_reliefSlider->setValue(25);
     m_reliefSlider->setToolTip(tr(
         "Paint relief: 0 = smooth surface (disk); high = rounded dab. Applies to new dabs only."));
-    connect(m_reliefSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_reliefSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatReliefChanged(v / 100.0f); // 0..100 -> 0..1
     });
     splatLayout->addWidget(m_reliefSlider);
@@ -186,26 +179,24 @@ ContextPanel::ContextPanel(QWidget *parent)
     auto *glueContent = new QVBoxLayout;
     glueContent->setSpacing(6);
 
-    m_glueDepthLabel = new QLabel(tr("Glue depth"), splatPage);
-    glueContent->addWidget(m_glueDepthLabel);
-    m_glueSlider = new QSlider(Qt::Horizontal, splatPage);
+    m_glueSlider = new SliderRow(splatPage);
+    m_glueSlider->setLabel(tr("Glue depth"));
     m_glueSlider->setRange(0, 200);
     m_glueSlider->setValue(100);
     m_glueSlider->setToolTip(tr(
         "Glue reach: classic = keeps volume near surface longer; film = reach distance from last anchor before relaxing to camera plane. Low returns quickly to camera plane."));
-    connect(m_glueSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_glueSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatGlueChanged(v / 100.0f); // 0..200 -> 0..2 (100 = neutral)
     });
     glueContent->addWidget(m_glueSlider);
 
-    m_dilutionLabel = new QLabel(tr("Dilution"), splatPage);
-    glueContent->addWidget(m_dilutionLabel);
-    m_dilutionSlider = new QSlider(Qt::Horizontal, splatPage);
+    m_dilutionSlider = new SliderRow(splatPage);
+    m_dilutionSlider->setLabel(tr("Dilution"));
     m_dilutionSlider->setRange(0, 100);
     m_dilutionSlider->setValue(0);
     m_dilutionSlider->setToolTip(tr(
         "Glue dilution: 0 = stacks on top (current); high = sinks and densifies existing instead of growing silhouette."));
-    connect(m_dilutionSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_dilutionSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatDilutionChanged(v / 100.0f); // 0..100 -> 0..1
         clearPresetSelection();
     });
@@ -227,15 +218,15 @@ ContextPanel::ContextPanel(QWidget *parent)
             const char *tip;
             int hardness;   // 0..100 (Hardness)
             int alpha;      // 0..255 (Alpha)
-            int thickness;  // 10..100 (Depth)
+            int depth;      // 0..100 (Depth, Size units; preserves look at reference Size 8)
             int density;    // 0..100 (Density)
             int fill;       // 5..70 (Fill)
             int flow;       // 0..100 (Flow)
         } presets[] = {
-            {"Points",   "Sharp dots (discrete disk).",                   80, 255, 50, 50,  8,  50},
-            {"Mist",    "Translucent 3D mist (overlapping diffuse patches).",  30,  89, 35, 35, 25,  35},
-            {"Watercolor", "Translucent watercolor film (thin diffuse layer).",  20,  64, 15, 60, 35,  25},
-            {"Solid",   "Solid sharp stroke (large overlapping splats).",   95, 255, 30, 90, 60, 100},
+            {"Points",   "Sharp dots (discrete disk).",                   80, 255, 8, 50,  8,  50},
+            {"Mist",    "Translucent 3D mist (overlapping diffuse patches).",  30,  89, 6, 35, 25,  35},
+            {"Watercolor", "Translucent watercolor film (thin diffuse layer).",  20,  64, 2, 60, 35,  25},
+            {"Solid",   "Solid sharp stroke (large overlapping splats).",   95, 255, 5, 90, 60, 100},
         };
         auto *presetGroup = new QButtonGroup(splatPage);
         presetGroup->setExclusive(true);
@@ -256,7 +247,7 @@ ContextPanel::ContextPanel(QWidget *parent)
                     splatBrush.hardness->setValue(p.hardness);
                 if (splatBrush.alpha)
                     splatBrush.alpha->setValue(p.alpha);
-                m_depthSlider->setValue(p.thickness);
+                m_depthSlider->setValue(p.depth);
                 m_densitySlider->setValue(p.density);
                 m_fillSlider->setValue(p.fill);
                 m_flowSlider->setValue(p.flow);
@@ -291,21 +282,21 @@ ContextPanel::ContextPanel(QWidget *parent)
     flattenLayout->setContentsMargins(0, 0, 0, 0);
     flattenLayout->setSpacing(6);
 
-    flattenLayout->addWidget(new QLabel(tr("Size"), flattenPage));
-    auto *flattenSizeSlider = new QSlider(Qt::Horizontal, flattenPage);
+    auto *flattenSizeSlider = new SliderRow(flattenPage);
+    flattenSizeSlider->setLabel(tr("Size"));
     flattenSizeSlider->setRange(1, 50);
     flattenSizeSlider->setValue(8);
-    connect(flattenSizeSlider, &QSlider::valueChanged, this, &ContextPanel::brushSizeChanged);
+    connect(flattenSizeSlider, &SliderRow::valueChanged, this, &ContextPanel::brushSizeChanged);
     m_flattenSizeSlider = flattenSizeSlider;
     flattenLayout->addWidget(flattenSizeSlider);
 
-    flattenLayout->addWidget(new QLabel(tr("Strength"), flattenPage));
-    m_flattenStrengthSlider = new QSlider(Qt::Horizontal, flattenPage);
+    m_flattenStrengthSlider = new SliderRow(flattenPage);
+    m_flattenStrengthSlider->setLabel(tr("Strength"));
     m_flattenStrengthSlider->setRange(0, 100);
     m_flattenStrengthSlider->setValue(50);
     m_flattenStrengthSlider->setToolTip(tr(
         "Flatten strength: fraction of distance to plane applied per stroke."));
-    connect(m_flattenStrengthSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_flattenStrengthSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit flattenStrengthChanged(v / 100.0f); // 0..100 -> 0..1
     });
     flattenLayout->addWidget(m_flattenStrengthSlider);
@@ -328,32 +319,32 @@ ContextPanel::ContextPanel(QWidget *parent)
     smoothLayout->setContentsMargins(0, 0, 0, 0);
     smoothLayout->setSpacing(6);
 
-    smoothLayout->addWidget(new QLabel(tr("Size"), smoothPage));
-    auto *smoothSizeSlider = new QSlider(Qt::Horizontal, smoothPage);
+    auto *smoothSizeSlider = new SliderRow(smoothPage);
+    smoothSizeSlider->setLabel(tr("Size"));
     smoothSizeSlider->setRange(1, 50);
     smoothSizeSlider->setValue(8);
-    connect(smoothSizeSlider, &QSlider::valueChanged, this, &ContextPanel::brushSizeChanged);
+    connect(smoothSizeSlider, &SliderRow::valueChanged, this, &ContextPanel::brushSizeChanged);
     m_smoothSizeSlider = smoothSizeSlider;
     smoothLayout->addWidget(smoothSizeSlider);
 
-    smoothLayout->addWidget(new QLabel(tr("Strength"), smoothPage));
-    m_smoothStrengthSlider = new QSlider(Qt::Horizontal, smoothPage);
+    m_smoothStrengthSlider = new SliderRow(smoothPage);
+    m_smoothStrengthSlider->setLabel(tr("Strength"));
     m_smoothStrengthSlider->setRange(0, 100);
     m_smoothStrengthSlider->setValue(50);
     m_smoothStrengthSlider->setToolTip(tr(
         "Smooth strength: fraction of the step toward the local plane, applied once per stroke."));
-    connect(m_smoothStrengthSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_smoothStrengthSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit smoothStrengthChanged(v / 100.0f); // 0..100 -> 0..1
     });
     smoothLayout->addWidget(m_smoothStrengthSlider);
 
-    smoothLayout->addWidget(new QLabel(tr("Fill"), smoothPage));
-    m_smoothFillSlider = new QSlider(Qt::Horizontal, smoothPage);
+    m_smoothFillSlider = new SliderRow(smoothPage);
+    m_smoothFillSlider->setLabel(tr("Fill"));
     m_smoothFillSlider->setRange(0, 100);
     m_smoothFillSlider->setValue(0);
     m_smoothFillSlider->setToolTip(tr(
         "Fill: creates new splats where local density is low (0 = off)."));
-    connect(m_smoothFillSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_smoothFillSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit smoothFillChanged(v / 100.0f); // 0..100 -> 0..1
     });
     smoothLayout->addWidget(m_smoothFillSlider);
@@ -377,32 +368,32 @@ ContextPanel::ContextPanel(QWidget *parent)
     eraseLayout->setContentsMargins(0, 0, 0, 0);
     eraseLayout->setSpacing(6);
 
-    eraseLayout->addWidget(new QLabel(tr("Size"), erasePage));
-    auto *eraseSizeSlider = new QSlider(Qt::Horizontal, erasePage);
+    auto *eraseSizeSlider = new SliderRow(erasePage);
+    eraseSizeSlider->setLabel(tr("Size"));
     eraseSizeSlider->setRange(1, 50);
     eraseSizeSlider->setValue(8);
-    connect(eraseSizeSlider, &QSlider::valueChanged, this, &ContextPanel::brushSizeChanged);
+    connect(eraseSizeSlider, &SliderRow::valueChanged, this, &ContextPanel::brushSizeChanged);
     m_eraseSizeSlider = eraseSizeSlider;
     eraseLayout->addWidget(eraseSizeSlider);
 
-    eraseLayout->addWidget(new QLabel(tr("Strength"), erasePage));
-    m_eraseStrengthSlider = new QSlider(Qt::Horizontal, erasePage);
+    m_eraseStrengthSlider = new SliderRow(erasePage);
+    m_eraseStrengthSlider->setLabel(tr("Strength"));
     m_eraseStrengthSlider->setRange(0, 100);
     m_eraseStrengthSlider->setValue(100);
     m_eraseStrengthSlider->setToolTip(tr(
         "Eraser strength: opacity removed per stroke (scaled by the region feather)."));
-    connect(m_eraseStrengthSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_eraseStrengthSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit eraseStrengthChanged(v / 100.0f); // 0..100 -> 0..1
     });
     eraseLayout->addWidget(m_eraseStrengthSlider);
 
-    eraseLayout->addWidget(new QLabel(tr("Depth"), erasePage));
-    m_eraseDepthSlider = new QSlider(Qt::Horizontal, erasePage);
+    m_eraseDepthSlider = new SliderRow(erasePage);
+    m_eraseDepthSlider->setLabel(tr("Depth"));
     m_eraseDepthSlider->setRange(0, 100);
     m_eraseDepthSlider->setValue(100);
     m_eraseDepthSlider->setToolTip(tr(
         "Eraser depth along the view (0 = surface only; 100 = up to ~R inward)."));
-    connect(m_eraseDepthSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_eraseDepthSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit eraseDepthChanged(v / 100.0f); // 0..100 -> 0..1
     });
     eraseLayout->addWidget(m_eraseDepthSlider);
@@ -479,10 +470,11 @@ ContextPanel::ContextPanel(QWidget *parent)
     overlayColorRow->addStretch();
     content->addLayout(overlayColorRow);
 
-    auto *overlayAlphaSlider = new QSlider(Qt::Horizontal, m_renderSection);
+    auto *overlayAlphaSlider = new SliderRow(m_renderSection);
+    overlayAlphaSlider->setLabel(tr("Alpha"));
     overlayAlphaSlider->setRange(0, 100);
     overlayAlphaSlider->setValue(50);
-    connect(overlayAlphaSlider, &QSlider::valueChanged, this, [this](int v) {
+    connect(overlayAlphaSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit overlayAlphaChanged(v / 100.0f);
     });
     m_overlayAlphaSlider = overlayAlphaSlider;
@@ -541,11 +533,12 @@ void ContextPanel::setActiveColor(const QColor &c)
 
 void ContextPanel::applySettings(const ProjectSettings &s)
 {
-    auto setSlider = [](QSlider *slider, int v) {
+    // Silent per-row apply: SliderRow blocks both inner widgets (load must
+    // not emit, exactly like the old QSignalBlocker-per-slider path).
+    auto setSlider = [](SliderRow *slider, int v) {
         if (!slider)
             return;
-        const QSignalBlocker blocker(slider);
-        slider->setValue(v);
+        slider->setValueSilent(v);
     };
     auto pct = [](float v) { return int(std::lround(v * 100.0f)); };
 
@@ -559,7 +552,7 @@ void ContextPanel::applySettings(const ProjectSettings &s)
     setActiveColor(QColor(s.colorR, s.colorG, s.colorB, s.colorA));
 
     // Splats page.
-    setSlider(m_depthSlider, pct(s.thickness));
+    setSlider(m_depthSlider, s.brushDepth);
     setSlider(m_fillSlider, pct(s.fill));
     setSlider(m_densitySlider, pct(s.density));
     setSlider(m_flowSlider, pct(s.flow));
@@ -615,23 +608,18 @@ void ContextPanel::clearPresetSelection()
 
 void ContextPanel::retranslateUi()
 {
-    // Brush control labels.
+    // Brush control labels (slider rows carry their own labels).
     m_colorLabel->setText(tr("Color"));
-    m_sizeLabel->setText(tr("Size"));
-    m_hardnessLabel->setText(tr("Hardness"));
-    m_alphaLabel->setText(tr("Alpha"));
+    m_sizeSlider->setLabel(tr("Size"));
+    m_hardnessSlider->setLabel(tr("Hardness"));
+    m_alphaSlider->setLabel(tr("Alpha"));
 
     // Splat page labels.
-    m_depthLabel->setText(tr("Depth"));
-    m_depthLabel->adjustSize();
-    m_fillLabel->setText(tr("Fill"));
-    m_fillLabel->adjustSize();
-    m_densityLabel->setText(tr("Density"));
-    m_densityLabel->adjustSize();
-    m_flowLabel->setText(tr("Flow"));
-    m_flowLabel->adjustSize();
-    m_reliefLabel->setText(tr("Relief"));
-    m_reliefLabel->adjustSize();
+    m_depthSlider->setLabel(tr("Depth"));
+    m_fillSlider->setLabel(tr("Fill"));
+    m_densitySlider->setLabel(tr("Density"));
+    m_flowSlider->setLabel(tr("Flow"));
+    m_reliefSlider->setLabel(tr("Relief"));
 
     // Splat slider tooltips.
     m_depthSlider->setToolTip(tr("Depth of the splat cloud (Spray thickness)."));
@@ -642,10 +630,8 @@ void ContextPanel::retranslateUi()
 
     m_glueModeLabel->setText(tr("Glue mode"));
     m_glueModeLabel->adjustSize();
-    m_glueDepthLabel->setText(tr("Glue depth"));
-    m_glueDepthLabel->adjustSize();
-    m_dilutionLabel->setText(tr("Dilution"));
-    m_dilutionLabel->adjustSize();
+    m_glueSlider->setLabel(tr("Glue depth"));
+    m_dilutionSlider->setLabel(tr("Dilution"));
 
     // Glue mode combo items.
     m_glueModeCombo->setItemText(0, tr("No glue"));
@@ -672,12 +658,21 @@ void ContextPanel::retranslateUi()
            "Tile-based render with alpha-blend (no depth buffer)."));
     m_splatHintLabel->adjustSize();
 
-    // Flatten / Smooth / Erase slider tooltips.
+    // Flatten / Smooth / Erase row labels + slider tooltips.
+    m_flattenSizeSlider->setLabel(tr("Size"));
+    m_flattenStrengthSlider->setLabel(tr("Strength"));
     m_flattenStrengthSlider->setToolTip(tr("Flatten strength: fraction of distance to plane applied per stroke."));
+    m_smoothSizeSlider->setLabel(tr("Size"));
+    m_smoothStrengthSlider->setLabel(tr("Strength"));
     m_smoothStrengthSlider->setToolTip(tr("Smooth strength: fraction of the step toward the local plane, applied once per stroke."));
+    m_smoothFillSlider->setLabel(tr("Fill"));
     m_smoothFillSlider->setToolTip(tr("Fill: creates new splats where local density is low (0 = off)."));
+    m_eraseSizeSlider->setLabel(tr("Size"));
+    m_eraseStrengthSlider->setLabel(tr("Strength"));
     m_eraseStrengthSlider->setToolTip(tr("Eraser strength: opacity removed per stroke (scaled by the region feather)."));
+    m_eraseDepthSlider->setLabel(tr("Depth"));
     m_eraseDepthSlider->setToolTip(tr("Eraser depth along the view (0 = surface only; 100 = up to ~R inward)."));
+    m_overlayAlphaSlider->setLabel(tr("Alpha"));
 
     // Render mode button tooltips.
     for (int i = 0; i < m_renderButtons.size(); ++i) {

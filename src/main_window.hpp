@@ -4,6 +4,7 @@
 #include "mask.hpp"
 #include "project_io.hpp"
 #include "splat_layers.hpp"
+#include "tool_intent.hpp"
 
 #include <QColor>
 #include <QImage>
@@ -56,7 +57,7 @@ struct ProjectSettings {
     int colorR = 255, colorG = 0, colorB = 0, colorA = 255;
     int brushRadius = 8;
     float hardness = 0.7f;
-    float thickness = 0.5f;
+    int brushDepth = splatcfg::kDepthDefault; // Depth 0..100 in Size units (legacy thickness migrates in main.cpp)
     int tip = 0; // sdf::BrushTip
     float density = 0.5f;
     float fill = splatcfg::kFillDefault;
@@ -91,23 +92,19 @@ enum class PendingKind { None, Glue, Modifier };
 enum class StrokeKind { Glue, Flatten, Smooth, Erase };
 
 // One in-progress or committed stroke: a raster snapshot (RGBA8, device pixels,
-// Y-down) of the painted mask plus the color/width/hardness used to paint it.
-// The SplatGlue tool rasterises the stroke to this 2D mask during the drag, then
-// turns the whole region into one deferred splat cloud on release. The modifier
-// tools rasterise the same way and likewise commit once on release, carrying
-// their press-frozen parameters (strength / erase depth / smooth fill / brush
-// radius in device px, also the EDT feather) in the fields below.
+// Y-down) of the painted mask plus the press-frozen tool intent (see
+// src/tool_intent.hpp). The SplatGlue tool rasterises the stroke to this 2D
+// mask during the drag, then turns the whole region into one deferred splat
+// cloud on release. The modifier tools rasterise the same way and likewise
+// commit once on release. `kind` routes the deferred dispatch; `paint` /
+// `modifier` carry the frozen intent inside each class (execution values
+// such as device-px widths are derived by the executor from the intent).
 struct Stroke
 {
     QImage raster;
-    QColor color = Qt::red;
-    float widthPx = 8.0f;
-    float hardness = 0.7f;
+    toolintent::PaintIntent paint;       // Glue strokes
+    toolintent::ModifierIntent modifier; // Flatten/Smooth/Erase strokes
     StrokeKind kind = StrokeKind::Glue;
-    float strength = 0.0f;      // modifier: total effect of the stroke (0..1)
-    float eraseDepth = 0.0f;    // modifier (Erase): carving depth factor (0..1)
-    float smoothFill = 0.0f;    // modifier (Smooth): fill amount (0..1)
-    float brushRadiusPx = 0.0f; // modifier: frozen brush radius (device px) = feather
 };
 
 class PlaneRenderer : public QVulkanWindowRenderer
@@ -133,7 +130,7 @@ public:
     // render path. Called per brush stamp during the drag (no canvas/commit).
     void emitSplatCloud(const std::vector<float> &edt, int rw, int rh, float centerDepth,
                         const QSize &sz, float camDist, const QPointF &centerPx,
-                        const QColor &color, uint32_t seed);
+                        const toolintent::PaintIntent &intent, uint32_t seed);
     // SplatGlue (add-mass "cola") live emission: same footprint as emitSplatCloud,
     // but each new splat's DEPTH is snapped to a Shepard sheet built from the
     // PRE-STROKE splats under the brush (camera plane as prior), so the mass lands
@@ -142,11 +139,12 @@ public:
     // (never touches the existing splats).
     void emitAddMassCloud(const std::vector<float> &edt, int rw, int rh, float centerDepth,
                           const QSize &sz, float camDist, const QPointF &centerPx,
-                          const QColor &color, uint32_t seed);
+                          const toolintent::PaintIntent &intent, uint32_t seed);
     // SplatGlue stroke lifecycle: begin captures the pre-stroke splat set (the only
     // valid snap contacts for the whole stroke, used both by the sheet and by the
-    // per-pixel front query in commitSplatGlueStroke); end clears it.
-    void beginSplatGlue();
+    // per-pixel front query in commitSplatGlueStroke) and freezes the paint
+    // intent the deferred commit will execute; end clears it.
+    void beginSplatGlue(const toolintent::PaintIntent &intent);
     void endSplatGlue();
     // SplatGlue hover: find the frontmost surface (splats) under the cursor and
     // store its plane (normal + depth) so the stroke can snap to it.
@@ -174,8 +172,8 @@ public:
     void setObjectColor(const QColor &c) { m_objectColor = c; }
     void setBrushWidth(float w) { m_brushWidthPx = w; }
     void setBrushHardness(float h) { m_brushHardness = h; }
-    // World-space full thickness of an extruded stroke (fraction 0..1 of size).
-    void setBrushThickness(float t) { m_brushThickness = t; }
+    // Brush Depth (0..100 half-thickness in Size units, Size-independent).
+    void setBrushDepth(int d) { m_brushDepth = d < 0 ? 0 : (d > 100 ? 100 : d); }
     // In-plane profile of an extruded stroke (kept for the canvas stamp).
     void setBrushTip(sdf::BrushTip t) { m_brushTip = t; }
 
@@ -224,12 +222,10 @@ public:
     float splatDilution() const { return m_splatDilution; }
 
     // Two-phase modifier stroke start (Flatten/Smooth/Erase press): freeze the
-    // tool parameters (strength, erase depth, smooth fill, brush radius in
-    // device px) the deferred commit will use. The window then paints the
+    // modifier intent the deferred commit will use. The window then paints the
     // region on the Canvas (translucent blue, max compositing); nothing is
     // mutated until commitModifierStrokeRequest() on release.
-    void beginModifierStroke(StrokeKind kind, float strength, float eraseDepth,
-                             float smoothFill, float brushRadiusPx);
+    void beginModifierStroke(const toolintent::ModifierIntent &intent);
     // Queue the painted modifier region for ONE commit on the next frame
     // (same deferred dispatch as the Glue stroke). Snapshot + canvas clear
     // happen in requestCommit(); the actual application is commitModifierStroke.
@@ -379,7 +375,7 @@ private:
     QColor m_objectColor = Qt::red;
     float m_brushWidthPx = 8.0f;
     float m_brushHardness = 0.7f;
-    float m_brushThickness = 0.5f;              // fraction 0..1 of brush size
+    int m_brushDepth = splatcfg::kDepthDefault; // Depth 0..100 in Size units (Size-independent)
     sdf::BrushTip m_brushTip = sdf::BrushTip::Circle;
 
     // --- Splat (3DGS) state ---------------------------------------------------
@@ -488,14 +484,14 @@ private:
 
     bool m_pendingCommit = false;
     PendingKind m_pendingKind = PendingKind::None; // deferred commit routing
-    // Active two-phase modifier stroke (press -> release): frozen parameters
-    // snapshotted into m_pending by requestCommit() on release.
+    // Active two-phase modifier stroke (press -> release): the press-frozen
+    // intent, snapshotted into m_pending by requestCommit() on release.
     bool m_modifierActive = false;
     StrokeKind m_modifierKind = StrokeKind::Flatten;
-    float m_modStrength = 0.0f;
-    float m_modEraseDepth = 0.0f;
-    float m_modSmoothFill = 0.0f;
-    float m_modBrushRadiusPx = 1.0f;
+    toolintent::ModifierIntent m_modIntent;
+    // Press-frozen paint intent of the active glue stroke (set by
+    // beginSplatGlue, copied into m_pending by requestCommit()).
+    toolintent::PaintIntent m_gluePaint;
     // Cached modifier outline (device px contours of the painted region),
     // recomputed only when the canvas changed since the last frame.
     bool m_outlineValid = false;
@@ -556,8 +552,8 @@ public:
     float eraseStrength() const { return m_eraseStrength; }
     void setEraseDepth(float d);
     float eraseDepth() const { return m_eraseDepth; }
-    // World-space thickness (fraction 0..1 of brush size; Splats "Profundidade").
-    void setBrushThickness(float t);
+    // Brush Depth (0..100 half-thickness in Size units; Splats "Profundidade").
+    void setBrushDepth(int d);
     // SplatPaint: spray density (Densidade). Size/depth follow Tamanho/Profundidade.
     void setSplatDensity(float d);
     // SplatPaint: fill (Preenchimento, r = fill*refHalfWidth) and flow (Fluxo).
@@ -600,7 +596,7 @@ public:
     int brushRadius() const { return m_brushRadius; }
     int brushAlpha() const { return m_brushAlpha; }
     float brushHardness() const { return m_brushHardness; }
-    float brushThickness() const { return m_brushThickness; }
+    int brushDepth() const { return m_brushDepth; }
     sdf::BrushTip brushTip() const { return m_brushTip; }
     void setBrushTip(sdf::BrushTip t);
     float splatDensity() const { return m_splatDensity; }
@@ -725,6 +721,8 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
+    // Snapshot the live tool settings into a press-frozen paint intent.
+    toolintent::PaintIntent snapshotPaintIntent() const;
     void paintTo(const QPointF &pos);
     // SplatPaint: emit one live splat stamp (synthetic disk footprint) at the
     // given device-pixel position on the camera plane through the 3D cursor.
@@ -762,7 +760,7 @@ private:
     float m_smoothFill = 0.0f;      // Smooth: Preenchimento (0 = off, densify sparse)
     float m_eraseStrength = splatcfg::kEraseStrengthDefault; // Eraser: per-stroke opacity cut
     float m_eraseDepth = splatcfg::kEraseDepthDefault;       // Eraser: band = depth * R
-    float m_brushThickness = 0.5f; // fraction 0..1 of brush size
+    int m_brushDepth = splatcfg::kDepthDefault; // Depth 0..100 in Size units (Size-independent)
     sdf::BrushTip m_brushTip = sdf::BrushTip::Circle;
 
     // SplatPaint parameters (mirror to the renderer).
@@ -799,10 +797,12 @@ private:
     // press and the single application happens on release (deferred commit).
     bool m_modifierStroke = false;
     Tool m_modTool = Tool::Flatten;
-    float m_modStrength = 0.0f;
-    float m_modEraseDepth = 0.0f;
-    float m_modSmoothFill = 0.0f;
-    int m_modBrushRadiusPx = 1; // frozen screen-constant radius (device px)
+    toolintent::ModifierIntent m_modIntent; // frozen at press
+    int m_modBrushRadiusPx = 1; // frozen screen-constant radius (device px, preview stamp)
+    // Press-frozen paint intent of the splat stroke in progress; live stamps
+    // and the glue preview read this (not the live sliders) during a drag.
+    toolintent::PaintIntent m_paintIntent;
+    bool m_paintFrozen = false;
     // Navigation sphere + trackball state.
     bool m_sphereVisible = false;
     bool m_trackball = false;   // a grab is armed (right button held)

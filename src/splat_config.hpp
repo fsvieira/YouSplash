@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 // Single source of truth for the persistent-splat (3D Gaussian Splatting)
@@ -59,6 +61,87 @@ inline constexpr int   kMaxSplatsPerStroke = 8192;  // hard cap on splats per st
 // smoothstep band (kEdgeSoftMin..kEdgeSoftMax). Dureza drives it: soft = 1 - hardness.
 inline constexpr float kEdgeSoftMin = 0.0f; // softness at Dureza = 1 (crisp)
 inline constexpr float kEdgeSoftMax = 1.0f; // softness at Dureza = 0 (very soft)
+
+// --- Brush Depth (Profundidade, splat cloud half-thickness) -----------------
+// Independent of Size: Depth is the cloud HALF-thickness in the same logical
+// (dpr=1) pixel units as the Size slider, so its range 0..100 spans twice the
+// Size max (50) for every brush. The executor converts it with ONE helper
+// (halfThicknessWorld) at all three emission sites; each site derives "world
+// per logical px" from its own existing refHalfWidth scaling (glue: dpr and
+// centerDepth/camDist factors; live: footprint radius already carries them),
+// so the factors stay exactly as before and the value must NOT be multiplied
+// by Size again. Legacy files carry a 0..1 thickness fraction of Size; the
+// migration (main.cpp, radius already parsed) is lossless: radius <= 50 and
+// thickness <= 1 always land in 0..100.
+inline constexpr int kDepthMin     = 0;
+inline constexpr int kDepthMax     = 100;
+inline constexpr int kDepthDefault = 8; // preserves the old default look (radius 8 x thickness 0.5)
+
+// Migrate a legacy 0..1 thickness fraction to the absolute depth value at the
+// given (already validated) brush radius: depth = clamp(round(2*t*radius)).
+inline int legacyThicknessToDepth(float thickness, int radiusPx) {
+    const float t = std::max(0.0f, std::min(1.0f, thickness));
+    const int r = std::max(0, radiusPx);
+    const int d = int(std::lround(2.0f * t * float(r)));
+    return std::max(kDepthMin, std::min(kDepthMax, d));
+}
+
+// World half-thickness for an absolute depth value, floored at `voxelFloor`
+// (2*kVoxelSize at every emission site, as before). `worldPerLogicalPx` is the
+// world size of ONE logical (dpr=1) pixel at the stroke depth — size-free.
+inline float halfThicknessWorld(int depthPx, float worldPerLogicalPx, float voxelFloor) {
+    const int d = std::max(kDepthMin, std::min(kDepthMax, depthPx));
+    return std::max(voxelFloor, float(d) * std::max(0.0f, worldPerLogicalPx));
+}
+
+// --- Rendered (visual) splat radius vs scale --------------------------------
+// The vertex shader draws a quad of half-extent 3*sqrt(eigenvalue)
+// (splat.vert) and the fragment keeps alpha ~1 until r ~= 1 - edge/2 of that
+// quad (splat.frag: `edge = mix(0.05, 0.90, falloff)`, cov = 1 - smoothstep(
+// 1-edge, 1, r)). The half-max contour therefore sits at
+// 3*(1 - edgeBand/2) * scale. NOTE: the shader band constants (0.05/0.90) are
+// hardcoded in GLSL and are NOT splatcfg::kEdgeSoftMin/Max above (0/1, a
+// different meaning: the baked per-splat falloff range). This CPU mirror is
+// only for footprint compensation; the shaders are not edited.
+inline float edgeBand(float falloff) {
+    const float f = std::max(0.0f, std::min(1.0f, falloff));
+    return 0.05f + (0.90f - 0.05f) * f;
+}
+inline float visualRadiusFactor(float falloff) {
+    return 3.0f * (1.0f - edgeBand(falloff) * 0.5f);
+}
+
+// Footprint compensation for one disk/stroke of footprint radius `radiusPx`
+// painted with splats of scale `splatRadiusPx` (same px units): where may
+// centres go, and how big may the splats be, so the RENDERED disks reconstruct
+// the footprint instead of overshooting it?
+//   * visual <= radius: centres sample within `sampleRadiusPx` (= radius -
+//     visual, i.e. at least one visual radius inside the footprint edge) and
+//     the splat scale is unchanged.
+//   * visual >  radius (thin footprint): centres go to the centre only
+//     (sampleRadiusPx = 0) and the scale shrinks by radius/visual so the
+//     visual disk exactly fits the footprint.
+struct FootprintComp {
+    float sampleRadiusPx = 0.0f;         // max centre offset from footprint centre
+    float effectiveSplatRadiusPx = 0.0f; // splat scale to emit (after shrink)
+    float visualRadiusPx = 0.0f;         // rendered radius of the emitted splat
+};
+inline FootprintComp compensateFootprint(float radiusPx, float splatRadiusPx, float falloff) {
+    FootprintComp c;
+    if (!(radiusPx > 0.0f) || !(splatRadiusPx > 0.0f))
+        return c;
+    const float visual = visualRadiusFactor(falloff) * splatRadiusPx;
+    if (visual <= radiusPx) {
+        c.sampleRadiusPx = radiusPx - visual;
+        c.effectiveSplatRadiusPx = splatRadiusPx;
+        c.visualRadiusPx = visual;
+    } else {
+        c.sampleRadiusPx = 0.0f;
+        c.effectiveSplatRadiusPx = splatRadiusPx * radiusPx / visual;
+        c.visualRadiusPx = radiusPx;
+    }
+    return c;
+}
 
 // --- Ambient occlusion (baked per stamp from local density) -----------------
 // `Splat::ao` (offset 18) is a cheap per-stamp occlusion in [kAoMin,1] derived

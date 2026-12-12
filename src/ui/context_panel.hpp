@@ -15,7 +15,7 @@ class QButtonGroup;
 class QComboBox;
 class QCheckBox;
 class QLabel;
-class QSlider;
+class SliderRow;
 class QToolButton;
 class CollapsibleSection;
 
@@ -53,8 +53,8 @@ signals:
     void brushSizeChanged(int radius);
     void brushHardnessChanged(float hardness);
     void brushAlphaChanged(int alpha);
-    // Splats page: cloud depth ("Profundidade", world fraction 0..1).
-    void brushThicknessChanged(float thickness);
+    // Splats page: cloud depth ("Profundidade", 0..100 half-thickness in Size units).
+    void brushDepthChanged(int depth);
 
     // SplatPaint page: spray density (Densidade). Size/depth follow the Draw
     // Tamanho/Profundidade controls.
@@ -100,19 +100,10 @@ private:
     CollapsibleSection *m_renderSection = nullptr;
     bool m_applyingPreset = false;
 
-    // Cached widget pointers for retranslation.
+    // Cached widget pointers for retranslation. Slider rows carry their own
+    // labels (set via SliderRow::setLabel in retranslateUi).
     QLabel *m_colorLabel = nullptr;
-    QLabel *m_sizeLabel = nullptr;
-    QLabel *m_hardnessLabel = nullptr;
-    QLabel *m_alphaLabel = nullptr;
-    QLabel *m_depthLabel = nullptr;
-    QLabel *m_fillLabel = nullptr;
-    QLabel *m_densityLabel = nullptr;
-    QLabel *m_flowLabel = nullptr;
-    QLabel *m_reliefLabel = nullptr;
     QLabel *m_glueModeLabel = nullptr;
-    QLabel *m_glueDepthLabel = nullptr;
-    QLabel *m_dilutionLabel = nullptr;
     QLabel *m_splatHintLabel = nullptr;
     QLabel *m_bgLabel = nullptr;
     QComboBox *m_glueModeCombo = nullptr;
@@ -122,27 +113,27 @@ private:
     QToolButton *m_overlayPickerBtn = nullptr;
     QToolButton *m_bgBlackBtn = nullptr;
     QToolButton *m_bgWhiteBtn = nullptr;
-    QSlider *m_depthSlider = nullptr;
-    QSlider *m_fillSlider = nullptr;
-    QSlider *m_densitySlider = nullptr;
-    QSlider *m_flowSlider = nullptr;
-    QSlider *m_reliefSlider = nullptr;
-    QSlider *m_glueSlider = nullptr;
-    QSlider *m_dilutionSlider = nullptr;
-    QSlider *m_sizeSlider = nullptr;
-    QSlider *m_hardnessSlider = nullptr;
-    QSlider *m_alphaSlider = nullptr;
-    QSlider *m_overlayAlphaSlider = nullptr;
-    QSlider *m_flattenSizeSlider = nullptr;
-    QSlider *m_smoothSizeSlider = nullptr;
-    QSlider *m_eraseSizeSlider = nullptr;
+    SliderRow *m_depthSlider = nullptr;
+    SliderRow *m_fillSlider = nullptr;
+    SliderRow *m_densitySlider = nullptr;
+    SliderRow *m_flowSlider = nullptr;
+    SliderRow *m_reliefSlider = nullptr;
+    SliderRow *m_glueSlider = nullptr;
+    SliderRow *m_dilutionSlider = nullptr;
+    SliderRow *m_sizeSlider = nullptr;
+    SliderRow *m_hardnessSlider = nullptr;
+    SliderRow *m_alphaSlider = nullptr;
+    SliderRow *m_overlayAlphaSlider = nullptr;
+    SliderRow *m_flattenSizeSlider = nullptr;
+    SliderRow *m_smoothSizeSlider = nullptr;
+    SliderRow *m_eraseSizeSlider = nullptr;
     QButtonGroup *m_renderGroup = nullptr;
     QButtonGroup *m_bgGroup = nullptr;
-    QSlider *m_flattenStrengthSlider = nullptr;
-    QSlider *m_smoothStrengthSlider = nullptr;
-    QSlider *m_smoothFillSlider = nullptr;
-    QSlider *m_eraseStrengthSlider = nullptr;
-    QSlider *m_eraseDepthSlider = nullptr;
+    SliderRow *m_flattenStrengthSlider = nullptr;
+    SliderRow *m_smoothStrengthSlider = nullptr;
+    SliderRow *m_smoothFillSlider = nullptr;
+    SliderRow *m_eraseStrengthSlider = nullptr;
+    SliderRow *m_eraseDepthSlider = nullptr;
 
     // Splat preset buttons + their English source text/tips for retranslation.
     QVector<QToolButton *> m_presetButtons;

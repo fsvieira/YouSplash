@@ -143,7 +143,8 @@ Português** (labels below are the Portuguese ones).
   it to choose the point the view rotates around.
 - **Palette** (**Cor**) — pick the splat color.
 - **Tamanho** — brush size. **Dureza** — edge softness. **Alfa** — opacity.
-- **Profundidade** — cloud depth (fraction of brush size).
+- **Profundidade** — cloud depth: absolute half-thickness in brush-size units
+  (0..100), independent of Tamanho.
 - **Preenchimento** — splat radius = fill × tamanho (low = points, high = full
   stroke). **Densidade** — spray spacing / fuse. **Fluxo** — per-dab opacity.
 - **Relevo** — per-dab surface-normal dome baked into each splat (0 = flat disk

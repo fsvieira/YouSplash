@@ -112,6 +112,7 @@ add_executable(yousplash
     src/ply_export.cpp
     src/ui/tool_strip.cpp
     src/ui/context_panel.cpp
+    src/ui/slider_row.cpp
     src/ui/palette_widget.cpp
     src/ui/collapsible_section.cpp
     src/ui/layers_panel.cpp
@@ -227,6 +228,14 @@ target_include_directories(splat_seed_gate PRIVATE src)
 # rasterised — high params -> near-solid coverage, low params -> sparse.
 add_executable(splat_cover_gate tests/splat_cover_gate.cpp)
 target_include_directories(splat_cover_gate PRIVATE src)
+
+# Tool-intent gate: the Qt-free intent layer + executor helpers behind it
+# (src/tool_intent.hpp, splatcfg depth/visual/footprint helpers) — Depth is
+# Size-independent and proportional, legacy thickness migration is lossless,
+# the visual factor mirrors the shader band, and footprint compensation
+# (disk erosion + thin-shrink, medial-band sampling) is deterministic.
+add_executable(tool_intent_gate tests/tool_intent_gate.cpp)
+target_include_directories(tool_intent_gate PRIVATE src)
 
 # Splat normal gate: the Qt-free normal helpers for splat forward shading — the
 # free-spray hemisphere normal (unit, deterministic, in the view hemisphere), the

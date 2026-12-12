@@ -96,7 +96,7 @@ QByteArray buildProjectMetadataJson(const TriangleWindow &window, const ProjectD
     brush[QStringLiteral("radius")] = window.brushRadius();
     brush[QStringLiteral("alpha")] = window.brushAlpha();
     brush[QStringLiteral("hardness")] = double(window.brushHardness());
-    brush[QStringLiteral("thickness")] = double(window.brushThickness());
+    brush[QStringLiteral("depth")] = window.brushDepth();
     brush[QStringLiteral("tip")] = int(window.brushTip());
     root[QStringLiteral("brush")] = brush;
 
@@ -293,10 +293,22 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
     if (!getObjectNumber(brush, QStringLiteral("hardness"), hardness) || !inRange(hardness, 0, 1))
         return fail("brush hardness is out of range");
     s.hardness = float(hardness);
-    if (!getObjectNumber(brush, QStringLiteral("thickness"), thickness) ||
-        !inRange(thickness, 0, 1))
-        return fail("brush thickness is out of range");
-    s.thickness = float(thickness);
+    // Brush Depth: new files carry the absolute int "depth" (0..100 logical
+    // px, Size-independent). Legacy files carry the 0..1 "thickness" fraction
+    // of Size; radius was parsed above, so migrate losslessly
+    // (depth = clamp(round(2*thickness*radius)) always lands in 0..100).
+    // Neither key -> the default (already in `s`).
+    if (!brush.value(QStringLiteral("depth")).isUndefined()) {
+        if (!getObjectNumber(brush, QStringLiteral("depth"), num) || !isIntegral(num) ||
+            !inRange(num, 0, 100))
+            return fail("brush depth is out of range");
+        s.brushDepth = int(num);
+    } else if (!brush.value(QStringLiteral("thickness")).isUndefined()) {
+        if (!getObjectNumber(brush, QStringLiteral("thickness"), thickness) ||
+            !inRange(thickness, 0, 1))
+            return fail("brush thickness is out of range");
+        s.brushDepth = splatcfg::legacyThicknessToDepth(float(thickness), s.brushRadius);
+    }
     if (!getObjectNumber(brush, QStringLiteral("tip"), num) || !isIntegral(num) ||
         !inRange(num, 0, 2))
         return fail("brush tip is out of range");
@@ -423,8 +435,8 @@ int main(int argc, char *argv[])
                      window, &TriangleWindow::setBrushRadius);
     QObject::connect(contextPanel, &ContextPanel::brushHardnessChanged,
                      window, &TriangleWindow::setBrushHardness);
-    QObject::connect(contextPanel, &ContextPanel::brushThicknessChanged,
-                     window, &TriangleWindow::setBrushThickness);
+    QObject::connect(contextPanel, &ContextPanel::brushDepthChanged,
+                     window, &TriangleWindow::setBrushDepth);
     QObject::connect(contextPanel, &ContextPanel::brushAlphaChanged,
                      window, &TriangleWindow::setBrushAlpha);
     QObject::connect(contextPanel, &ContextPanel::splatDensityChanged,
