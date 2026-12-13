@@ -2,7 +2,10 @@
 
 ## Language rule
 
-Code, comments, docstrings, technical documentation, commit messages, and AI-generated responses must be in **English**.
+Code, comments, docstrings, technical documentation, commit messages must be in **English**.
+
+## Exception:
+AI-generated responses.
 
 ## Exception: user-facing translation/localization strings
 
