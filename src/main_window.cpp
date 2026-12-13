@@ -2934,11 +2934,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
                         float(bb.y0) + 0.5f * float(bb.height()));
     const QVector3D P0m = modelInv.map(screenToWorld(midPx, centerDepth, sz, camDist));
     const float cameraPlaneD = QVector3D::dotProduct(P0m, nView);
-    // The camera plane (the "intention": where the cursor draws) is a first-class
-    // target of the field, not a fallback: the field relaxes back to it in the
-    // void, which is what lets the stroke evolve shape (glue a plane, orbit, glue
-    // an inclined plane, repeat). When the hover (orange guide) froze a front
-    // surface, anchor BOTH the camera-plane target and the contacts to it: on a
+    // The camera plane (the "intention": where the cursor draws) is the scalar
+    // fallback prior: with no contacts the field relaxes back to it in the void,
+    // which is what lets the stroke evolve shape (glue a plane, orbit, glue
+    // an inclined plane, repeat); with contacts the fitted contact plane below
+    // takes over per cell. When the hover (orange guide) froze a front
+    // surface, anchor BOTH the scalar prior and the contacts to it: on a
     // thin tip / tiny surface the 16x16 contact grid can miss the feature the
     // cursor ray saw, so seed a contact at the bbox midpoint (radiusPx 0 ->
     // brushTolPx coverage) or the thin tip loses its anchor.
@@ -2957,7 +2958,10 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // Huber scale is the contact-depth spread (so a legitimately sloped surface
     // is kept) with a voxel-scale floor. This replaces the per-pixel
     // "hasFront ? dFront : sheet": the field glues near contacts, bridges a
-    // contact-free gap, and relaxes to the camera plane in the void.
+    // contact-free gap, and relaxes to the fitted contact plane in the void;
+    // with no contacts it relaxes to the camera plane (the frozen hover plane
+    // when valid) exactly as before. Fallback order for the prior:
+    // fitted contact plane -> hover plane -> camera plane.
     std::vector<float> fieldF;
     std::vector<uint8_t> fieldMask;
     splatglue::rasterizeContacts(projSplats, bb, splatglue::kGlueFieldGrid, brushTolPx, fieldF,
@@ -2978,12 +2982,26 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     const float fieldSigma =
         std::max(4.0f * sdfcfg::kVoxelSize,
                  splatglue::kGlueRobustScaleFrac * (anyContact ? (fmax - fmin) : 0.0f));
+    // Contact-plane prior: when contacts exist (including the injected hover
+    // midpoint contact above), the void relaxes to a robust plane fitted over
+    // the rasterised contact cells instead of the camera plane, so a wide gap
+    // between two contacts bridges at contact depth/slope rather than sagging
+    // back to the press-point plane. The scalar priorD stays defined for the
+    // downstream oracle slab/logging: the plane value at the bbox midpoint
+    // when a plane was fitted, otherwise the camera/hover value untouched.
+    splatglue::PriorPlane contactPlane;
+    if (anyContact) {
+        contactPlane = splatglue::fitContactPlane(fieldF, fieldMask, bb, fieldSigma);
+        if (contactPlane.valid)
+            priorD = contactPlane.at(float(midPx.x()), float(midPx.y()));
+    }
     splatglue::DepthField field;
     const auto fieldT0 = std::chrono::steady_clock::now();
     // "Cola em profundidade" scales 1/mu: intent.glueReach > 1 -> smaller mu ->
     // longer reach; 1.0 is the plan default (mu = kGlueCamWeight).
     const float fieldMu = splatglue::kGlueCamWeight / std::max(0.1f, intent.glueReach);
-    field.build(fieldF, fieldMask, bb, priorD, fieldSigma, fieldMu);
+    field.build(fieldF, fieldMask, bb, priorD, fieldSigma, fieldMu,
+                contactPlane.valid ? &contactPlane : nullptr);
     const float fieldMs =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - fieldT0).count();
 
@@ -3267,9 +3285,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     YS_LOG("glue/front", "samples=%zu front(sdf=%d splat=%d) void=%d frontPts=%zu brushTolPx=%.1f",
             pts.size(), nSdfFront, nSplatFront, nVoid, projSplats.size(), brushTolPx);
     YS_LOG("glue/field",
-            "grid=%d sigma=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f irls=%d iters=%d ms=%.1f",
+            "grid=%d sigma=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f irls=%d iters=%d ms=%.1f "
+            "priorPlane=%d a=%.6f b=%.6f c=%.6f contacts=%d",
             splatglue::kGlueFieldGrid, fieldSigma, priorD, field.min(), field.max(), field.mean(),
-            splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs);
+            splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs,
+            contactPlane.valid ? 1 : 0, contactPlane.a, contactPlane.b, contactPlane.c,
+            contactPlane.count);
     // glue/break: the isolated breaks the robust loss rejected (D far ahead of F).
     if (dbg::enabled("glue/break")) {
         const float thr = 2.0f * fieldSigma;

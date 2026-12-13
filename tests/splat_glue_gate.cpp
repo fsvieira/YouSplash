@@ -443,6 +443,175 @@ int main() {
             CHECK(std::fabs(f.at(gx(50), gy(50)) - f.cellDepth(50, 50)) < 1e-4f,
                   "field: at(pixel) reads the matching cell");
         }
+
+        // (h)-(n) Contact-plane prior: the void relaxes to a robust plane fitted
+        // over the contact cells (not the camera plane) when contacts exist.
+        const auto planarGrid = [&](float a, float b, float cMid) {
+            std::vector<float> Fp(n, 0.0f);
+            std::vector<uint8_t> Mp(n, 1);
+            for (int j = 0; j < R; ++j)
+                for (int i = 0; i < R; ++i)
+                    Fp[idx(i, j)] = cMid + a * (gx(i) - 47.5f) + b * (gy(j) - 47.5f);
+            return std::pair<std::vector<float>, std::vector<uint8_t>>{Fp, Mp};
+        };
+
+        // (h) Planar recovery: contacts from a known sloped plane -> fitted
+        //     a, b, c (c at the bbox midpoint) within tolerance.
+        {
+            const float aT = 0.002f, bT = -0.0015f, cT = 0.5f;
+            auto [Fp, Mp] = planarGrid(aT, bT, cT);
+            const splatglue::PriorPlane pl = splatglue::fitContactPlane(Fp, Mp, bb, 0.05f);
+            CHECK(pl.valid, "prior plane: planar contacts fit a valid plane");
+            CHECK(std::fabs(pl.a - aT) < 1e-4f, "prior plane: slope a recovered");
+            CHECK(std::fabs(pl.b - bT) < 1e-4f, "prior plane: slope b recovered");
+            CHECK(std::fabs(pl.at(47.5f, 47.5f) - cT) < 1e-3f,
+                  "prior plane: midpoint depth c recovered");
+        }
+
+        // (i) Wide-gap join (the bug): two contact clusters at the same depth
+        //     with a wide contact-free gap and Dcam far behind. With the fitted
+        //     plane the mid-gap field stays at the contact depth; with the old
+        //     constant Dcam prior the same field sags (documents the regression).
+        {
+            const float D = 0.5f, Dcam = -0.5f;
+            std::vector<float> Fg(n, 0.0f);
+            std::vector<uint8_t> Mg(n, 0);
+            for (int j = 0; j < R; ++j)
+                for (int i = 0; i < R; ++i)
+                    if (i <= 15 || i >= 80) {
+                        Fg[idx(i, j)] = D;
+                        Mg[idx(i, j)] = 1;
+                    }
+            const splatglue::PriorPlane pl = splatglue::fitContactPlane(Fg, Mg, bb, 0.05f);
+            CHECK(pl.valid, "prior plane: two clusters fit a valid plane");
+            splatglue::DepthField withPlane, oldPrior;
+            withPlane.build(Fg, Mg, bb, Dcam, 0.05f, splatglue::kGlueCamWeight, &pl);
+            oldPrior.build(Fg, Mg, bb, Dcam, 0.05f);
+            CHECK(std::fabs(withPlane.cellDepth(48, 48) - D) < 0.05f,
+                  "prior plane: mid-gap field stays at contact depth (no sag)");
+            CHECK(oldPrior.cellDepth(48, 48) < D - 0.2f,
+                  "prior plane: constant Dcam prior sags mid-gap (regression documented)");
+        }
+
+        // (j) Front-outlier robustness: planar contacts + one cell far in front
+        //     -> the fitted plane shifts by much less than the outlier (P90).
+        {
+            const float aT = 0.002f, bT = -0.0015f, cT = 0.5f;
+            auto [Fp, Mp] = planarGrid(aT, bT, cT);
+            Fp[idx(48, 48)] += 1.0f;
+            const splatglue::PriorPlane pl = splatglue::fitContactPlane(Fp, Mp, bb, 0.05f);
+            CHECK(pl.valid, "prior plane: front outlier still fits");
+            CHECK(std::fabs(pl.at(47.5f, 47.5f) - cT) < 0.1f,
+                  "prior plane: front outlier shifts plane by << outlier (P90, not max)");
+        }
+
+        // (k) Back-outlier rejection: planar contacts + one isolated far-behind
+        //     cell -> plane stays on the underlying plane (Huber IRLS).
+        {
+            const float aT = 0.002f, bT = -0.0015f, cT = 0.5f;
+            auto [Fp, Mp] = planarGrid(aT, bT, cT);
+            Fp[idx(48, 48)] -= 1.0f;
+            const splatglue::PriorPlane pl = splatglue::fitContactPlane(Fp, Mp, bb, 0.05f);
+            CHECK(pl.valid, "prior plane: back outlier still fits");
+            CHECK(std::fabs(pl.at(47.5f, 47.5f) - cT) < 0.1f,
+                  "prior plane: back outlier does not drag the plane (Huber IRLS)");
+            CHECK(std::fabs(pl.a - aT) < 1e-3f && std::fabs(pl.b - bT) < 1e-3f,
+                  "prior plane: back outlier leaves slopes near the true plane");
+        }
+
+        // (l) Degenerate inputs: 1-2 cells -> constant median prior; collinear
+        //     cells -> constant fallback (no explosion); zero cells -> invalid
+        //     plane and the field is exactly Dcam.
+        {
+            std::vector<float> Fd(n, 0.0f);
+            std::vector<uint8_t> Md(n, 0);
+            Fd[idx(10, 20)] = 0.42f;
+            Md[idx(10, 20)] = 1;
+            splatglue::PriorPlane pl = splatglue::fitContactPlane(Fd, Md, bb, 0.05f);
+            CHECK(pl.valid && pl.a == 0.0f && pl.b == 0.0f &&
+                      std::fabs(pl.at(47.5f, 47.5f) - 0.42f) < 1e-6f,
+                  "prior plane: single contact -> constant prior at its depth");
+
+            Fd[idx(80, 20)] = 0.62f;
+            Md[idx(80, 20)] = 1;
+            pl = splatglue::fitContactPlane(Fd, Md, bb, 0.05f);
+            CHECK(pl.valid && pl.a == 0.0f && pl.b == 0.0f &&
+                      std::fabs(pl.at(47.5f, 47.5f) - 0.52f) < 1e-6f,
+                  "prior plane: two contacts -> constant prior at their median");
+
+            std::fill(Fd.begin(), Fd.end(), 0.0f);
+            std::fill(Md.begin(), Md.end(), uint8_t(0));
+            for (int i = 0; i < R; ++i) { // diagonal: collinear
+                Fd[idx(i, i)] = 0.3f + 0.001f * float(i);
+                Md[idx(i, i)] = 1;
+            }
+            pl = splatglue::fitContactPlane(Fd, Md, bb, 0.05f);
+            CHECK(pl.valid && pl.a == 0.0f && pl.b == 0.0f,
+                  "prior plane: collinear contacts -> constant fallback (no explosion)");
+            splatglue::DepthField fc;
+            fc.build(Fd, Md, bb, -1.0f, 0.05f, splatglue::kGlueCamWeight, &pl);
+            bool finite = std::isfinite(fc.cellDepth(0, 0)) && std::isfinite(fc.cellDepth(95, 95)) &&
+                          std::fabs(fc.cellDepth(48, 48)) < 10.0f;
+            CHECK(finite, "prior plane: collinear fallback field stays bounded");
+
+            std::fill(Fd.begin(), Fd.end(), 0.0f);
+            std::fill(Md.begin(), Md.end(), uint8_t(0));
+            pl = splatglue::fitContactPlane(Fd, Md, bb, 0.05f);
+            CHECK(!pl.valid, "prior plane: zero contacts -> invalid plane");
+            splatglue::DepthField fz;
+            fz.build(Fd, Md, bb, 0.33f, 0.05f, splatglue::kGlueCamWeight, &pl);
+            bool ok = true;
+            for (int j = 0; j < R; ++j)
+                for (int i = 0; i < R; ++i)
+                    if (std::fabs(fz.cellDepth(i, j) - 0.33f) > 1e-4f)
+                        ok = false;
+            CHECK(ok, "prior plane: zero contacts -> field == Dcam");
+        }
+
+        // (m) Clamp: a steep plane fitted on the left strip extrapolates far
+        //     past fMax at the right corner unclamped, but the field (which
+        //     clamps the per-cell prior to [fMin, fMax]) stays in range there.
+        {
+            std::vector<float> Fc(n, 0.0f);
+            std::vector<uint8_t> Mc(n, 0);
+            for (int j = 0; j < R; ++j)
+                for (int i = 0; i <= 20; ++i) {
+                    Fc[idx(i, j)] = 0.01f * gx(i);
+                    Mc[idx(i, j)] = 1;
+                }
+            const splatglue::PriorPlane pl = splatglue::fitContactPlane(Fc, Mc, bb, 0.05f);
+            CHECK(pl.valid, "prior plane: steep strip fits");
+            CHECK(pl.at(gx(95), gy(48)) > pl.fMax + 0.1f,
+                  "prior plane: unclamped extrapolation exceeds fMax at the far corner");
+            CHECK(pl.atClamped(gx(95), gy(48)) <= pl.fMax &&
+                      pl.atClamped(gx(95), gy(48)) >= pl.fMin,
+                  "prior plane: clamped value stays in [fMin, fMax]");
+            splatglue::DepthField fcl;
+            fcl.build(Fc, Mc, bb, -1.0f, 0.05f, splatglue::kGlueCamWeight, &pl);
+            const float corner = fcl.cellDepth(95, 48);
+            CHECK(corner <= pl.fMax + 1e-3f && corner >= pl.fMin - 1e-3f,
+                  "prior plane: field at far corner stays within [fMin, fMax] (clamped prior)");
+        }
+
+        // (n) Determinism: identical inputs -> bit-identical fit and field.
+        {
+            auto [Fp, Mp] = planarGrid(0.002f, -0.0015f, 0.5f);
+            Fp[idx(48, 48)] += 1.0f;
+            const splatglue::PriorPlane p1 = splatglue::fitContactPlane(Fp, Mp, bb, 0.05f);
+            const splatglue::PriorPlane p2 = splatglue::fitContactPlane(Fp, Mp, bb, 0.05f);
+            CHECK(p1.valid == p2.valid && p1.a == p2.a && p1.b == p2.b && p1.c == p2.c &&
+                      p1.offset == p2.offset && p1.fMin == p2.fMin && p1.fMax == p2.fMax &&
+                      p1.count == p2.count,
+                  "prior plane: identical inputs -> identical fit");
+            splatglue::DepthField fa, fb;
+            fa.build(Fp, Mp, bb, 0.0f, 0.05f, splatglue::kGlueCamWeight, &p1);
+            fb.build(Fp, Mp, bb, 0.0f, 0.05f, splatglue::kGlueCamWeight, &p2);
+            bool same = true;
+            for (int j = 0; j < R && same; ++j)
+                for (int i = 0; i < R && same; ++i)
+                    same = fa.cellDepth(i, j) == fb.cellDepth(i, j);
+            CHECK(same, "prior plane: identical inputs -> identical field");
+        }
     }
 
     if (g_fail == 0) {

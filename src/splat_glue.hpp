@@ -4,7 +4,8 @@
 // stroke is rasterised to a 2D mask during the drag; on release the mask is
 // turned into a single cloud of splats whose depth follows a smooth depth FIELD
 // over the stroke region: it glues locally to the existing mass where there is a
-// contact, relaxes to the camera plane ("intention") where there is none, and
+// contact, relaxes to the fitted contact plane where there are contacts but no
+// local mass (or to the camera plane when there are no contacts at all), and
 // can never sit behind the front surface. These helpers are the deterministic,
 // Qt-free core shared by PlaneRenderer::commitSplatGlueStroke (src/main_window.cpp)
 // and tests/splat_glue_gate.cpp:
@@ -14,6 +15,9 @@
 //     the per-pixel front query ("never behind").
 //   * DepthField        — the variational depth field D(x,y) solved over the
 //     bbox (Gauss–Seidel + Huber IRLS + the unilateral D >= F constraint).
+//   * PriorPlane/fitContactPlane — robust plane over the contact cells used as
+//     the field's per-cell prior (fallback order: contact plane -> hover plane
+//     -> camera plane, decided by the caller).
 //   * clampGlueJitter() — cap the thickness jitter so a stuck sample cannot sink
 //     behind the front.
 // Legacy/utility (kept for reference and gate coverage, no longer used by the
@@ -152,10 +156,12 @@ inline constexpr float kGlueSinkRadiusFrac = 0.5f;
 // surface where there was a contact and snapped it to the camera plane in the
 // void, with a hard break between the two. The field replaces it with a single
 // smooth D(x,y) over the stroke bbox solving
-//     min_D  sum_c mu (D_c - Dcam)^2 + sum_(c,n) (D_c - D_n)^2
+//     min_D  sum_c mu (D_c - prior_c)^2 + sum_(c,n) (D_c - D_n)^2
 //            + sum_{c in contacts} rho_sigma(D_c - F_c),   s.t.  D_c >= F_c
-// where F_c is the front-most contact depth per cell, Dcam the camera-plane
-// depth at the cursor. mu is the (weak) pull back to the camera plane; contacts
+// where F_c is the front-most contact depth per cell and prior_c is the
+// per-cell prior: the fitted contact plane (fitContactPlane) when contacts
+// exist, otherwise the camera-plane depth Dcam at the cursor. mu is the
+// (weak) pull back to that prior; contacts
 // are a soft local "bite" (Huber-rho, finite influence) rather than a hard
 // Dirichlet pin, so the field can still evolve into a cylinder; the unilateral
 // D_c = max(D_c, F_c) is the exact "never behind" guarantee, applied every sweep.
@@ -176,6 +182,13 @@ inline constexpr float kGlueCamWeight = 0.02f;
 // voxel-scale floor applied by the caller. Larger = more tolerant (keeps more
 // legitimate depth variation); smaller = rejects more aggressively.
 inline constexpr float kGlueRobustScaleFrac = 0.15f;
+// Frontal percentile of the plane-fit residuals folded into the contact-plane
+// prior offset: the prior sits toward the camera from the mean fit by the P90
+// residual (larger depth = closer). P90 rather than the max (outlier-fragile)
+// or the mean (sags on curved surfaces).
+inline constexpr float kGluePriorFrontPercentile = 0.90f;
+// IRLS reweightings after the initial least-squares solve in fitContactPlane.
+inline constexpr int kGluePriorIrls = 3;
 
 // Clamp the symmetric thickness jitter so a STUCK sample's centre never sinks
 // more than `sink` behind the front. `rayDotN` = dot(unit ray dir, nView); since
@@ -268,6 +281,171 @@ inline void rasterizeContacts(const std::vector<ProjSplat> &proj, const BBox &bb
     }
 }
 
+// Linear prior plane over screen pixels, fitted to the rasterised contact
+// cells: Dp(x,y) = c + a*(x-xmid) + b*(y-ymid), where c is the plane value at
+// (xmid, ymid) (the bbox midpoint) AFTER the frontal P90 offset is folded in.
+// Depth convention matches ProjSplat/DepthField: larger = closer to the camera.
+// at() is the unclamped plane value; callers clamp to [fMin, fMax] (the contact
+// depth range) so an extrapolated slope cannot run away outside the contacts.
+struct PriorPlane {
+    bool valid = false;
+    float a = 0.0f, b = 0.0f, c = 0.0f;
+    float xmid = 0.0f, ymid = 0.0f;
+    float fMin = 0.0f, fMax = 0.0f;
+    float offset = 0.0f; // frontal P90 residual already folded into c
+    int count = 0;       // contact cells the plane was fitted from
+    float at(float sx, float sy) const { return c + a * (sx - xmid) + b * (sy - ymid); }
+    float atClamped(float sx, float sy) const {
+        return std::max(fMin, std::min(fMax, at(sx, sy)));
+    }
+};
+
+// Robust plane fit over the contact cells of a rasterised grid (F/mask over bb,
+// R derived from the grid size). Weighted least squares in contact-centred
+// coordinates (3x3 normal equations reduce to a 2x2 slope block plus the
+// weighted mean), followed by kGluePriorIrls Huber IRLS reweightings with the
+// caller-supplied sigma (the field's own Huber scale), then the frontal offset
+// c += P90(residuals). Cell-centre pixel coords use exactly the
+// rasterizeContacts mapping (sx0 + bw*i/(R-1)) so the fit aligns with the
+// rasterised contacts. Degenerate layouts (fewer than 3 cells, zero span on an
+// axis, collinear cells, near-singular system) fall back to the constant prior
+// c = median(contact depths), a = b = 0, still valid so the field relaxes to
+// the contacts instead of the camera plane. Zero contact cells return an
+// invalid plane: the caller keeps its camera/hover scalar prior unchanged.
+// Deterministic: fixed iteration order, plain sort for percentiles, no RNG.
+inline PriorPlane fitContactPlane(const std::vector<float> &F, const std::vector<uint8_t> &mask,
+                                  const BBox &bb, float sigma) {
+    PriorPlane plane;
+    plane.xmid = 0.5f * float(bb.x0 + bb.x1);
+    plane.ymid = 0.5f * float(bb.y0 + bb.y1);
+    if (F.empty() || F.size() != mask.size())
+        return plane;
+    const int R = int(std::lround(std::sqrt(double(F.size()))));
+    if (R < 2 || size_t(R) * size_t(R) != F.size() || bb.width() <= 0 || bb.height() <= 0)
+        return plane;
+
+    const float bw = float(bb.x1 - bb.x0), bh = float(bb.y1 - bb.y0);
+    const float sx0 = float(bb.x0), sy0 = float(bb.y0);
+    std::vector<float> xs, ys, fs;
+    xs.reserve(F.size());
+    ys.reserve(F.size());
+    fs.reserve(F.size());
+    float uMin = 0.0f, uMax = 0.0f, vMin = 0.0f, vMax = 0.0f;
+    for (int j = 0; j < R; ++j) {
+        const float sy = sy0 + (bh > 0.0f ? bh * float(j) / float(R - 1) : 0.0f);
+        for (int i = 0; i < R; ++i) {
+            const size_t idx = size_t(j) * size_t(R) + size_t(i);
+            if (!mask[idx])
+                continue;
+            const float sx = sx0 + (bw > 0.0f ? bw * float(i) / float(R - 1) : 0.0f);
+            const float u = sx - plane.xmid, v = sy - plane.ymid;
+            if (xs.empty()) {
+                uMin = uMax = u;
+                vMin = vMax = v;
+                plane.fMin = plane.fMax = F[idx];
+            } else {
+                uMin = std::min(uMin, u);
+                uMax = std::max(uMax, u);
+                vMin = std::min(vMin, v);
+                vMax = std::max(vMax, v);
+                plane.fMin = std::min(plane.fMin, F[idx]);
+                plane.fMax = std::max(plane.fMax, F[idx]);
+            }
+            xs.push_back(u);
+            ys.push_back(v);
+            fs.push_back(F[idx]);
+        }
+    }
+    plane.count = int(xs.size());
+    if (plane.count == 0)
+        return plane; // fully invalid: caller keeps the camera prior
+
+    // Linear-interpolated percentile over a sorted copy (deterministic).
+    auto percentile = [](std::vector<float> vals, float p) {
+        std::sort(vals.begin(), vals.end());
+        const float pos = p * float(vals.size() - 1);
+        const size_t lo = size_t(std::floor(pos));
+        const size_t hi = std::min(lo + 1, vals.size() - 1);
+        return vals[lo] + (vals[hi] - vals[lo]) * (pos - float(lo));
+    };
+    const auto constantFallback = [&]() {
+        plane.valid = true;
+        plane.a = plane.b = 0.0f;
+        plane.c = percentile(fs, 0.5f);
+        plane.offset = 0.0f;
+        return plane;
+    };
+    if (plane.count < 3 || (uMax - uMin) < 1e-6f || (vMax - vMin) < 1e-6f)
+        return constantFallback();
+
+    const float sig = std::max(sigma, 1e-6f);
+    const size_t m = xs.size();
+    std::vector<float> w(m, 1.0f);
+    double solA = 0.0, solB = 0.0, solCbar = 0.0, meanU = 0.0, meanV = 0.0;
+    bool solved = false;
+    for (int iter = 0; iter <= kGluePriorIrls; ++iter) {
+        double Sw = 0.0, Su = 0.0, Sv = 0.0, Sf = 0.0;
+        double Suu = 0.0, Suv = 0.0, Svv = 0.0, Suf = 0.0, Svf = 0.0;
+        for (size_t k = 0; k < m; ++k) {
+            const double wk = double(w[k]), u = double(xs[k]), v = double(ys[k]), f = double(fs[k]);
+            Sw += wk;
+            Su += wk * u;
+            Sv += wk * v;
+            Sf += wk * f;
+            Suu += wk * u * u;
+            Suv += wk * u * v;
+            Svv += wk * v * v;
+            Suf += wk * u * f;
+            Svf += wk * v * f;
+        }
+        if (!(Sw > 0.0))
+            break;
+        meanU = Su / Sw;
+        meanV = Sv / Sw;
+        const double fbar = Sf / Sw;
+        // Centred second moments (the centred 3x3 normal equations block-diagonalise).
+        const double Cuu = Suu - Sw * meanU * meanU;
+        const double Cuv = Suv - Sw * meanU * meanV;
+        const double Cvv = Svv - Sw * meanV * meanV;
+        const double Cuf = Suf - Sw * meanU * fbar;
+        const double Cvf = Svf - Sw * meanV * fbar;
+        const double det = Cuu * Cvv - Cuv * Cuv;
+        if (!(Cuu > 1e-12 && Cvv > 1e-12 && det > 1e-10 * Cuu * Cvv))
+            break; // near-singular / collinear: constant fallback below
+        solA = (Cvv * Cuf - Cuv * Cvf) / det;
+        solB = (Cuu * Cvf - Cuv * Cuf) / det;
+        solCbar = fbar;
+        if (!std::isfinite(solA) || !std::isfinite(solB) || !std::isfinite(solCbar))
+            break;
+        solved = true;
+        if (iter == kGluePriorIrls)
+            break;
+        for (size_t k = 0; k < m; ++k) {
+            const double pred =
+                solCbar + solA * (double(xs[k]) - meanU) + solB * (double(ys[k]) - meanV);
+            const double r = std::fabs(double(fs[k]) - pred);
+            w[k] = float(r <= double(sig) ? 1.0 : double(sig) / std::max(r, 1e-6));
+        }
+    }
+    if (!solved)
+        return constantFallback();
+
+    std::vector<float> residuals(m);
+    for (size_t k = 0; k < m; ++k) {
+        const double pred =
+            solCbar + solA * (double(xs[k]) - meanU) + solB * (double(ys[k]) - meanV);
+        residuals[k] = float(double(fs[k]) - pred);
+    }
+    plane.offset = percentile(residuals, kGluePriorFrontPercentile);
+    plane.a = float(solA);
+    plane.b = float(solB);
+    // c is referenced to (xmid, ymid): convert the centred intercept, then fold
+    // in the frontal offset.
+    plane.c = float(solCbar - solA * meanU - solB * meanV) + plane.offset;
+    plane.valid = true;
+    return plane;
+}
+
 // Variational depth field D(x,y) over the stroke bbox. See the constants above
 // for the model. Deterministic: a fixed sweep order, no RNG, so re-committing
 // the same stroke yields the identical field. Build from the rasterised contact
@@ -276,14 +454,30 @@ inline void rasterizeContacts(const std::vector<ProjSplat> &proj, const BBox &bb
 class DepthField {
 public:
     void build(const std::vector<float> &F, const std::vector<uint8_t> &mask, const BBox &bb,
-               float Dcam, float sigma, float camWeight = kGlueCamWeight) {
+               float Dcam, float sigma, float camWeight = kGlueCamWeight,
+               const PriorPlane *prior = nullptr) {
         bb_ = bb;
         R_ = kGlueFieldGrid;
         const size_t n = size_t(R_) * size_t(R_);
-        D_.assign(n, Dcam);
         rejected_ = 0;
         // Defensive: a mismatched grid is treated as "no contacts".
         const bool ok = F.size() == n && mask.size() == n;
+        // Per-cell prior: the fitted contact plane (clamped to the contact
+        // range) when one is supplied and valid, else the scalar camera plane.
+        // Cell-centre pixel coords use the rasterizeContacts mapping.
+        std::vector<float> priorCell(n, Dcam);
+        if (ok && prior && prior->valid) {
+            const float bw = float(bb.x1 - bb.x0), bh = float(bb.y1 - bb.y0);
+            for (int j = 0; j < R_; ++j) {
+                const float sy = float(bb.y0) + (bh > 0.0f ? bh * float(j) / float(R_ - 1) : 0.0f);
+                for (int i = 0; i < R_; ++i) {
+                    const float sx =
+                        float(bb.x0) + (bw > 0.0f ? bw * float(i) / float(R_ - 1) : 0.0f);
+                    priorCell[size_t(j) * size_t(R_) + size_t(i)] = prior->atClamped(sx, sy);
+                }
+            }
+        }
+        D_ = priorCell;
         std::vector<float> w(n, 0.0f);
         bool any = false;
         if (ok) {
@@ -314,7 +508,7 @@ public:
                         S += (i < R_ - 1) ? D_[c + 1] : self;
                         S += (j > 0) ? D_[c - R_] : self;
                         S += (j < R_ - 1) ? D_[c + R_] : self;
-                        float num = mu * Dcam + S; // deg == 4 (in-grid edges)
+                        float num = mu * priorCell[c] + S; // deg == 4 (in-grid edges)
                         float den = mu + 4.0f;
                         if (mask[c]) {
                             num += w[c] * F[c];

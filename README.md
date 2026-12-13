@@ -150,9 +150,10 @@ Português** (labels below are the Portuguese ones).
   shading the mass face, >0 = rounded paint dab). Applies to new dabs only:
   moving it afterwards does not re-shade existing paint.
 - **Modo cola** — **Sem cola** (live) / **Com cola** (classic glue, default).
-  In glue mode the stroke depth field relaxes smoothly to the camera plane
-  in empty space and glues to the existing surface near contacts, never
-  behind the front mass. **Cola em profundidade** sets the glue reach
+  In glue mode the stroke depth field relaxes smoothly in empty space to
+  the plane fitted through the existing contacts (or to the camera plane
+  when there are no contacts) and glues to the existing surface near
+  contacts, never behind the front mass. **Cola em profundidade** sets the glue reach
   (1.0 = neutral: higher keeps the volume near the surface longer) and
   **Diluição** controls how much new paint sinks into existing mass instead
   of growing the silhouette. Glue snaps to every visible layer with **⌖** on
