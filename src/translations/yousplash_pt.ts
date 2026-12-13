@@ -214,10 +214,6 @@
         <translation>Com cola</translation>
     </message>
     <message>
-        <source>With glue (film)</source>
-        <translation>Com cola (película)</translation>
-    </message>
-    <message>
         <source>Glue</source>
         <translation>Cola</translation>
     </message>
@@ -226,8 +222,8 @@
         <translation>Cola em profundidade</translation>
     </message>
     <message>
-        <source>Glue reach: classic = keeps volume near surface longer; film = reach distance from last anchor before relaxing to camera plane. Low returns quickly to camera plane.</source>
-        <translation>Alcance da cola: clássico = mantém o volume perto da superfície durante mais tempo; película = distância a partir da última ancoragem antes de voltar ao plano da câmara. Baixo = volta depressa ao plano da câmara.</translation>
+        <source>Glue reach: keeps volume near surface longer. Low returns quickly to camera plane.</source>
+        <translation>Alcance da cola: mantém o volume perto da superfície durante mais tempo. Baixo = volta depressa ao plano da câmara.</translation>
     </message>
     <message>
         <source>Dilution</source>

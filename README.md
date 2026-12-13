@@ -109,8 +109,7 @@ Português** (labels below are the Portuguese ones).
 - **Left mouse button** — use the active tool on the **active layer**.
   With the **Brush** (**Pincel**), paint splats: in **Modo cola → Com cola**
   (default) the stroke is committed on release and glued to the existing
-  surface, as in **Com cola (película)** (film glue, see Modo cola below);
-  in **Sem cola** paint is emitted live during the drag. **Flatten**
+  surface; in **Sem cola** paint is emitted live during the drag. **Flatten**
   (**Aplanar**) moves existing splats toward a local plane, **Smooth**
   (**Suavizar**) pulls them toward their neighbours' plane (**Preenchimento**
   > 0 also adds splats in sparse areas), and **Eraser** (**Borracha**) fades
@@ -150,18 +149,11 @@ Português** (labels below are the Portuguese ones).
 - **Relevo** — per-dab surface-normal dome baked into each splat (0 = flat disk
   shading the mass face, >0 = rounded paint dab). Applies to new dabs only:
   moving it afterwards does not re-shade existing paint.
-- **Modo cola** — **Sem cola** (live) / **Com cola** (classic glue, default) /
-  **Com cola (película)** (film glue). In the classic glue the stroke depth
-  field relaxes smoothly to the camera plane in empty space. In film glue the
-  paint stretches like a tape: planar patches are found in the dense contact
-  zones and the film is an elastic sheet pinned at those patches over the
-  drawn stroke, stretched straight between one contact zone and the next
-  across the contact-free span (extra splats fill those spans; it only
-  relaxes to the camera plane after the last patch, over the reach
-  distance), passing in front of isolated points that lie behind that
-  surface, and gluing again at each separate patch.
-  In glue modes, **Cola em profundidade** sets the glue reach (1.0 = neutral:
-  classic scales the field reach, film scales the tape reach distance) and
+- **Modo cola** — **Sem cola** (live) / **Com cola** (classic glue, default).
+  In glue mode the stroke depth field relaxes smoothly to the camera plane
+  in empty space and glues to the existing surface near contacts, never
+  behind the front mass. **Cola em profundidade** sets the glue reach
+  (1.0 = neutral: higher keeps the volume near the surface longer) and
   **Diluição** controls how much new paint sinks into existing mass instead
   of growing the silhouette. Glue snaps to every visible layer with **⌖** on
   (hit surface) while still painting only on the active layer — e.g. turn

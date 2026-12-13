@@ -249,14 +249,15 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
     if (!getNumber(QStringLiteral("tool"), num) || !isIntegral(num) || !inRange(num, 0, 3))
         return fail("tool is out of range");
     s.tool = int(num);
-    // Glue kind: new files carry the int enum "glueKind" (0..2). Legacy files
-    // carry the bool "glueMode" (true -> Classic, false -> NoGlue); a file
-    // with neither key defaults to Classic.
+    // Glue kind: new files carry the int enum "glueKind" (0..2; 2 was the
+    // removed film algorithm and loads as Classic). Legacy files carry the
+    // bool "glueMode" (true -> Classic, false -> NoGlue); a file with
+    // neither key defaults to Classic.
     if (!root.value(QStringLiteral("glueKind")).isUndefined()) {
         if (!getNumber(QStringLiteral("glueKind"), num) || !isIntegral(num) ||
             !inRange(num, 0, 2))
             return fail("glue mode is invalid");
-        s.glueKind = int(num);
+        s.glueKind = int(num) == int(GlueKind::Film) ? int(GlueKind::Classic) : int(num);
     } else if (!root.value(QStringLiteral("glueMode")).isUndefined()) {
         bool legacyGlue = false;
         if (!getBool(QStringLiteral("glueMode"), legacyGlue))

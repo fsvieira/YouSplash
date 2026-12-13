@@ -45,7 +45,7 @@ signals:
     // Received from the tool strip / external callers.
     void toolChanged(TriangleWindow::Tool tool);
     // Emitted when the user changes the glue kind via the page dropdown
-    // (NoGlue / Classic / Film; both glue kinds show the Glue section).
+    // (NoGlue / Classic; classic shows the Glue section).
     void glueModeChanged(GlueKind kind);
 
     // Brush controls (Splats page).
@@ -65,8 +65,8 @@ signals:
     void splatFlowChanged(float flow);
     // SplatPaint page: relief (Relevo, per-dab surface-normal dome), 0..1.
     void splatReliefChanged(float relief);
-    // SplatGlue page (shares the Splats page): glue reach (classic 1/mu, film
-    // reach scale); 1.0 = neutral in both modes.
+    // SplatGlue page (shares the Splats page): glue reach (1/mu scale);
+    // 1.0 = neutral.
     void splatGlueChanged(float strength);
     // SplatGlue page: dilution (sink depth; 0 = stack, 1 = densify).
     void splatDilutionChanged(float dilution);

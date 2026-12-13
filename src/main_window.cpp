@@ -2798,7 +2798,6 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // widthPx path did (widthPx was 2*size*dpr), so dpr and the
     // centerDepth/camDist factors are not double-counted.
     const toolintent::PaintIntent &intent = s.paint;
-    const bool filmMode = intent.glueMode == toolintent::kGlueFilm;
     const float intentAlphaF = float((intent.rgba >> 24) & 0xFFu) / 255.0f;
     const float dprDev = m_window ? float(m_window->devicePixelRatio()) : 1.0f;
     const float widthPxDev = 2.0f * float(intent.sizePx) * dprDev;
@@ -2944,35 +2943,16 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // cursor ray saw, so seed a contact at the bbox midpoint (radiusPx 0 ->
     // brushTolPx coverage) or the thin tip loses its anchor.
     float priorD = cameraPlaneD;
-    // Film mode only: the camera plane through the cursor (at press) is the
-    // film's Dcam. It decides ONLY where points go when the film lands
-    // nowhere (unclaimed cells / tails past the last patch). The hover plane
-    // below must not substitute for it in film mode: substituting it would
-    // relax every void part of the stroke to a view-parallel plane through
-    // the press hover point, wherever the stroke actually travelled.
-    const float filmDcam = cameraPlaneD;
-    // The camera centre's own D along nView: the film membrane is solved in
-    // inverse axial depth 1/(filmCamD - D) so the sheet stretches straight
-    // between contact zones in 3D perspective instead of bowing slack
-    // between them (straight head-on, bent from any other angle).
-    const float filmCamD =
-        QVector3D::dotProduct(modelInv.map(QVector3D(0.0f, 0.0f, camDist)), nView);
     if (m_gluePlaneValid) {
         priorD = m_gluePlaneD;
-        // Classic injects the midpoint contact unconditionally (unchanged):
-        // it anchors the variational field on thin tips the contact grid can
-        // miss. Film never injects it: a synthetic hover-depth disk at the
-        // bbox midpoint would fake a contact in void parts of the stroke
-        // (and the bbox midpoint can sit in a U/L notch), pulling samples
-        // there to the hover plane instead of the cursor plane.
-        if (!filmMode)
-            projSplats.push_back(
-                splatglue::ProjSplat{float(midPx.x()), float(midPx.y()), m_gluePlaneD, 0.0f});
+        // Inject the midpoint contact unconditionally: it anchors the
+        // variational field on thin tips the contact grid can miss.
+        projSplats.push_back(
+            splatglue::ProjSplat{float(midPx.x()), float(midPx.y()), m_gluePlaneD, 0.0f});
     }
 
-    // --- Depth field D(x,y) (variational / film tape, never behind) -----------
-    // Classic solves the variational field below; film builds a TapeField over
-    // the mask instead. Both share the contact raster, prior and sampling.
+    // --- Depth field D(x,y) (variational, never behind) -----------------------
+    // Solves the variational field below over the shared contact raster.
     // Rasterise the projected contacts into the field grid, then solve. The
     // Huber scale is the contact-depth spread (so a legitimately sloped surface
     // is kept) with a voxel-scale floor. This replaces the per-pixel
@@ -2999,43 +2979,11 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         std::max(4.0f * sdfcfg::kVoxelSize,
                  splatglue::kGlueRobustScaleFrac * (anyContact ? (fmax - fmin) : 0.0f));
     splatglue::DepthField field;
-    splatglue::TapeField tapeField;
-    float tapeReachPx = 0.0f;
-    float tapeTouchTol = 0.0f;
     const auto fieldT0 = std::chrono::steady_clock::now();
-    if (filmMode) {
-        // Film algorithm: planar patches grown from dense contact zones,
-        // kept to select trustworthy supports, then an elastic membrane
-        // pinned at those supports over the stroke mask, solved in inverse
-        // axial depth so connections stretch straight in 3D (see TapeField).
-        // The slider scales the reach distance here instead of 1/mu
-        // (eligibility + tail pull); the touch
-        // tolerance derives from the voxel size and the new-splat radius
-        // (same r formula as the splat look below), floored by the contact
-        // noise scale: rasterised contacts are existing splat centres with
-        // ±halfThick thickness jitter, so plane residuals on real data are a
-        // fraction of halfThick (kTapeContactNoiseFrac), not of the splat
-        // radius. The film's Dcam is the cursor camera plane (filmDcam),
-        // used only where the film lands nowhere.
-        std::vector<uint8_t> strokeMask;
-        splatglue::rasterizeStrokeMask(edt.data(), rw, rh, bb, splatglue::kGlueFieldGrid,
-                                       strokeMask);
-        const float fillForR =
-            std::max(splatcfg::kFillMin, std::min(splatcfg::kFillMax, intent.grain));
-        const float rSplatWorld = std::max(1.5f * wpp, fillForR * refHalfWidth);
-        tapeTouchTol = std::max({4.0f * sdfcfg::kVoxelSize,
-                                 splatglue::kGlueSinkRadiusFrac * rSplatWorld,
-                                 splatglue::kTapeContactNoiseFrac * halfThick});
-        tapeReachPx = std::max(0.0f, intent.glueReach) * splatglue::kTapeReachNeutralRadii *
-                      brushTolPx;
-        tapeField.build(fieldF, fieldMask, strokeMask, bb, filmDcam, brushTolPx, tapeReachPx,
-                        tapeTouchTol, filmCamD);
-    } else {
-        // "Cola em profundidade" scales 1/mu: intent.glueReach > 1 -> smaller mu ->
-        // longer reach; 1.0 is the plan default (mu = kGlueCamWeight).
-        const float fieldMu = splatglue::kGlueCamWeight / std::max(0.1f, intent.glueReach);
-        field.build(fieldF, fieldMask, bb, priorD, fieldSigma, fieldMu);
-    }
+    // "Cola em profundidade" scales 1/mu: intent.glueReach > 1 -> smaller mu ->
+    // longer reach; 1.0 is the plan default (mu = kGlueCamWeight).
+    const float fieldMu = splatglue::kGlueCamWeight / std::max(0.1f, intent.glueReach);
+    field.build(fieldF, fieldMask, bb, priorD, fieldSigma, fieldMu);
     const float fieldMs =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - fieldT0).count();
 
@@ -3169,32 +3117,6 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     if (pts.empty())
         return false;
 
-    // --- Bridge fill (film only): extra samples on the contact-free spans --
-    // between patches, where the film bridges one contact zone to the next.
-    // Restricted to bridge-classified tape cells (span ∩ mask ∩ no contact),
-    // budgeted from the bridge area at ~one splat radius spacing and
-    // hard-bounded by the remaining per-stroke cap (the global cap still
-    // applies downstream in emitSeedsActive). Appended to pts BEFORE
-    // placement so the front clamp / jitter / oracle below apply uniformly;
-    // a distinct nonce keeps the fill off the base samples.
-    int bridgeFillCount = 0;
-    if (filmMode) {
-        // Bridge fill obeys the same WYSIWYG erosion as the base samples
-        // (shifted EDT + effective radius), or bridge splats would re-fatten
-        // the spans the compensation just fitted to the preview.
-        const float rPx = wpp > 0.0f ? rEff / wpp : 0.0f;
-        int budget = splatglue::tapeBridgeFillBudget(tapeField.bridgeAreaPx2(), rPx);
-        const int remaining =
-            std::max(0, splatcfg::kMaxSplatsPerStroke - int(pts.size()));
-        budget = std::min(budget, remaining);
-        if (budget > 0) {
-            const int before = int(pts.size());
-            splatglue::sampleTapeBridge(edtSample, rw, rh, bb, tapeField, budget,
-                                        nonce ^ 0x05B21D6E, std::max(1000, 50 * budget), pts, seed);
-            bridgeFillCount = int(pts.size()) - before;
-        }
-    }
-
     // The splat orientation (local +Z = the dome axis) is derived PER SPLAT from
     // the final surface normal below (SDF gradient where the splat lands on the
     // mass, view/PCA fallback otherwise), so it is not built here.
@@ -3280,7 +3202,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         // sh == dFront reproduces the traced surface point (and the splat sits in
         // front of the cloud) with no extra math. The field alone drives the void
         // and the within-region continuation.
-        const float shField = filmMode ? tapeField.at(sx, sy) : field.at(sx, sy);
+        const float shField = field.at(sx, sy);
         const float sh = hasFront ? std::max(shField, dFront) : shField;
         sdf::Vec P;
         if (!maskPointOnPlane(vf, modelInvArr, n, sh, sx, sy, P))
@@ -3298,21 +3220,6 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         float wz = (splatglue::hash01(nonce + int(i) * 131 + 3, int(i) * 57 + 7) - 0.5f) *
                    2.0f * halfThick;
         const float rayDotN = QVector3D::dotProduct(rd, nView);
-        if (filmMode) {
-            // Film continuity: over eligible film (support/span/film cells)
-            // the sheet must stay a sheet — cap the depth displacement to
-            // half a splat radius in both directions, instead of scattering
-            // centres ±halfThick around (and behind) the film. Unclaimed
-            // cells (film lands nowhere, cursor plane) keep the symmetric
-            // thickness jitter that builds volume in the void.
-            const splatglue::TapeCellClass cls = tapeField.classAtPixel(sx, sy);
-            if (cls == splatglue::TapeCellClass::Film || cls == splatglue::TapeCellClass::Anchor ||
-                cls == splatglue::TapeCellClass::Bridge) {
-                const float cap = splatglue::kGlueSinkRadiusFrac * rEff /
-                                  std::max(std::fabs(rayDotN), 1e-6f);
-                wz = std::min(std::max(wz, -cap), cap);
-            }
-        }
         if (hasFront) {
             const float sinkFrac = splatglue::kGlueSinkRadiusFrac +
                                    intent.dilution *
@@ -3359,24 +3266,12 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // --- Debug logging (opt-in; one block per commit, never per mouse-move) ---
     YS_LOG("glue/front", "samples=%zu front(sdf=%d splat=%d) void=%d frontPts=%zu brushTolPx=%.1f",
             pts.size(), nSdfFront, nSplatFront, nVoid, projSplats.size(), brushTolPx);
-    if (filmMode) {
-        YS_LOG("glue/tape",
-                "grid=%d patches=%d shadowed=%d spanCells=%d bridgeCells=%d bridgeFill=%d "
-                "reachPx=%.1f "
-                "touchTol=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f ms=%.1f",
-                splatglue::kGlueFieldGrid, tapeField.patchCount(), tapeField.shadowedCount(),
-                tapeField.spanCells(), tapeField.bridgeCells(), bridgeFillCount,
-                tapeReachPx,
-                tapeTouchTol, filmDcam, tapeField.min(), tapeField.max(), tapeField.mean(), fieldMs);
-    } else {
-        YS_LOG("glue/field",
-                "grid=%d sigma=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f irls=%d iters=%d ms=%.1f",
-                splatglue::kGlueFieldGrid, fieldSigma, priorD, field.min(), field.max(), field.mean(),
-                splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs);
-    }
+    YS_LOG("glue/field",
+            "grid=%d sigma=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f irls=%d iters=%d ms=%.1f",
+            splatglue::kGlueFieldGrid, fieldSigma, priorD, field.min(), field.max(), field.mean(),
+            splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs);
     // glue/break: the isolated breaks the robust loss rejected (D far ahead of F).
-    // Classic only (film mode reports its shadowed contacts in glue/tape).
-    if (!filmMode && dbg::enabled("glue/break")) {
+    if (dbg::enabled("glue/break")) {
         const float thr = 2.0f * fieldSigma;
         int shown = 0;
         char pos[256];
@@ -3396,7 +3291,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     }
     YS_LOG("glue/commit",
             "samples=%zu areaPx=%d contacts=%zu N=%d Dcam=%.5f brushTolPx=%.1f ms=%.1f", pts.size(),
-            areaPx, projSplats.size(), N, filmMode ? filmDcam : priorD, brushTolPx, fieldMs);
+            areaPx, projSplats.size(), N, priorD, brushTolPx, fieldMs);
     // glue/dump: the whole field as CSV (x,y,F,D) for offline inspection.
     if (dbg::enabled("glue/dump")) {
         const char *csvFile = std::getenv("YOUSPLASH_GLUE_DUMP");
@@ -3413,8 +3308,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
                     const float gx =
                         float(bb.x0) + spanX * float(i) / float(splatglue::kGlueFieldGrid - 1);
                     const size_t c = size_t(j) * size_t(splatglue::kGlueFieldGrid) + size_t(i);
-                    const float dCell =
-                        filmMode ? tapeField.cellDepth(i, j) : field.cellDepth(i, j);
+                    const float dCell = field.cellDepth(i, j);
                     std::fprintf(fp, "%.2f,%.2f,%.6f,%.6f\n", gx, gy,
                                  fieldMask[c] ? fieldF[c] : 0.0f, dCell);
                 }
@@ -4503,7 +4397,6 @@ QVulkanWindowRenderer *TriangleWindow::createRenderer()
     m_renderer->setSplatFill(m_splatFill);
     m_renderer->setSplatFlow(m_splatFlow);
     m_renderer->setSplatRelief(m_splatRelief);
-    m_renderer->setGlueFilm(m_glueKind == GlueKind::Film);
     m_renderer->setBackgroundWhite(m_bgWhite);
     return m_renderer;
 }
@@ -4907,10 +4800,11 @@ void TriangleWindow::setEraseDepth(float d)
 
 void TriangleWindow::setGlueKind(GlueKind kind)
 {
+    // Film (2) is deprecated/removed: load it as classic glue.
+    if (kind == GlueKind::Film)
+        kind = GlueKind::Classic;
     m_glueKind = kind;
     m_glueMode = kind != GlueKind::NoGlue;
-    if (m_renderer)
-        m_renderer->setGlueFilm(kind == GlueKind::Film);
     markProjectDirty();
     requestRepaint();
 }
@@ -5108,9 +5002,6 @@ toolintent::PaintIntent TriangleWindow::snapshotPaintIntent() const
     in.grain = m_splatFill;
     in.dabOpacity = m_splatFlow;
     in.relief = m_splatRelief;
-    in.glueMode = !m_glueMode        ? toolintent::kGlueLive
-                  : m_glueKind == GlueKind::Film ? toolintent::kGlueFilm
-                                                 : toolintent::kGlueClassic;
     in.glueReach = m_splatGlueStrength;
     in.dilution = m_splatDilution;
     return in;

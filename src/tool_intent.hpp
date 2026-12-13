@@ -38,13 +38,6 @@ namespace toolintent {
 
 enum class Kind { Paint, Flatten, Smooth, Erase };
 
-// Glue algorithm selection as intent data (mirrors GlueKind values in
-// main_window.hpp: 0 = live emission, 1 = classic deferred, 2 = film).
-// The executor chooses the algorithm; the tool only records the choice.
-inline constexpr int kGlueLive    = 0;
-inline constexpr int kGlueClassic = 1;
-inline constexpr int kGlueFilm    = 2;
-
 // ARGB packing for PaintIntent::rgba (Qt-free replacement for QColor in the
 // intent; matches QColor::rgba() bit layout).
 inline uint32_t packRGBA(int r, int g, int b, int a) {
@@ -64,7 +57,6 @@ struct PaintIntent {
     float grain = splatcfg::kFillDefault; // Preenchimento 0.05..0.70: dab texture intent (drives splat scale)
     float dabOpacity = splatcfg::kFlowDefault; // Fluxo 0..1 per-dab opacity intent (multiplies alpha)
     float relief = splatcfg::kReliefDefault;   // Relevo 0..1 per-dab dome intent
-    int   glueMode = kGlueClassic; // executor algorithm choice (see kGlue* above)
     float glueReach = 1.0f;   // "Cola em profundidade" neutral = 1
     float dilution = splatcfg::kDilutionDefault; // glue dilution (sink depth) 0..1
 };
