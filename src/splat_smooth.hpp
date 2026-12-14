@@ -11,6 +11,10 @@
 //   * NeighborGrid::plane()      -> unweighted centroid + smallest-eigenvalue
 //                                   normal (the mean-plane normal) of the points
 //                                   within Rn, including self.
+//   * NeighborGrid::planeConf()  -> Gaussian-weighted smallest-eigenvalue
+//                                   normal + continuous confidence, for the
+//                                   neighbor-PCA normal estimation at emission
+//                                   (plane() semantics/gate unchanged).
 //   * NeighborGrid::countWithin()-> how many snapshot points lie within Rn.
 //   * densify()                  -> deterministic tangential candidates in the
 //                                   local plane of each source below the target.
@@ -233,6 +237,102 @@ struct NeighborGrid {
         normal[0] = nrm[0] / l;
         normal[1] = nrm[1] / l;
         normal[2] = nrm[2] / l;
+        return true;
+    }
+
+    // Weighted local plane for normal estimation at emission: Gaussian kernel
+    // w = (1 - d/Rn)^2 (same as average()) over the snapshot points within Rn
+    // of `p` (including `p` itself when present). `normalOut` is the
+    // smallest-eigenvalue direction of the weighted position covariance (unit,
+    // sign unresolved by design -- the caller orients it toward its fallback).
+    // `confOut` in [0,1] mirrors the glue anisotropy blend, scaled by neighbor
+    // count: confAniso = clamp((0.5*e2 - e0) / (0.5*e2), 0, 1) (0 when e2 is
+    // degenerate), conf = confAniso * clamp(nn / kNormalFullNeighborCount, 0, 1).
+    // Returns false when nn < 3 (confOut = 0); `nnOut` always receives the
+    // neighbor count. Unlike plane(), there is NO hard thin-axis gate: a
+    // near-isotropic cloud returns true with conf ~ 0 so the caller blends
+    // fully to its fallback instead of flipping discontinuously. Deterministic.
+    bool planeConf(const float p[3], float normalOut[3], float &confOut, int &nnOut) const {
+        normalOut[0] = 0.0f;
+        normalOut[1] = 0.0f;
+        normalOut[2] = 1.0f;
+        confOut = 0.0f;
+        nnOut = 0;
+        if (m_pos.empty())
+            return false;
+        const float inv = 1.0f / m_rn;
+        const float rn2 = m_rn * m_rn;
+        const int cx = cellIndex(p[0], 0, inv);
+        const int cy = cellIndex(p[1], 1, inv);
+        const int cz = cellIndex(p[2], 2, inv);
+
+        std::vector<int> nbr;
+        std::vector<double> wts;
+        double sumW = 0.0;
+        double sum[3] = { 0.0, 0.0, 0.0 };
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    auto it = m_cells.find(packKey(cx + dx, cy + dy, cz + dz));
+                    if (it == m_cells.end())
+                        continue;
+                    for (int i : it->second) {
+                        const float qx = m_pos[3 * size_t(i) + 0];
+                        const float qy = m_pos[3 * size_t(i) + 1];
+                        const float qz = m_pos[3 * size_t(i) + 2];
+                        const float ex = qx - p[0];
+                        const float ey = qy - p[1];
+                        const float ez = qz - p[2];
+                        const float d2 = ex * ex + ey * ey + ez * ez;
+                        if (d2 > rn2)
+                            continue;
+                        const float t = 1.0f - std::sqrt(d2) * inv; // 1 at d=0, 0 at d=Rn
+                        const double w = double(t * t);
+                        nbr.push_back(i);
+                        wts.push_back(w);
+                        sumW += w;
+                        sum[0] += w * qx;
+                        sum[1] += w * qy;
+                        sum[2] += w * qz;
+                    }
+                }
+            }
+        }
+        nnOut = int(nbr.size());
+        if (nnOut < 3 || !(sumW > 0.0))
+            return false;
+        const double invW = 1.0 / sumW;
+        const double m[3] = { sum[0] * invW, sum[1] * invW, sum[2] * invW };
+        // Weighted position covariance about the weighted centroid.
+        double cov[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        for (size_t k = 0; k < nbr.size(); ++k) {
+            const int i = nbr[k];
+            const double w = wts[k];
+            const double ex = double(m_pos[3 * size_t(i) + 0]) - m[0];
+            const double ey = double(m_pos[3 * size_t(i) + 1]) - m[1];
+            const double ez = double(m_pos[3 * size_t(i) + 2]) - m[2];
+            cov[0] += w * ex * ex; cov[1] += w * ex * ey; cov[2] += w * ex * ez;
+            cov[3] += w * ex * ey; cov[4] += w * ey * ey; cov[5] += w * ey * ez;
+            cov[6] += w * ex * ez; cov[7] += w * ey * ez; cov[8] += w * ez * ez;
+        }
+        float covf[9];
+        for (int i = 0; i < 9; ++i)
+            covf[i] = float(cov[i] * invW);
+        float eval[3], evec[9];
+        splatEigenSym3(covf, eval, evec); // eigenvalues ascending; col 0 = smallest
+        float nrm[3] = { evec[0], evec[3], evec[6] };
+        const float l = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+        if (!(l > 1e-12f) || !std::isfinite(l))
+            return false;
+        normalOut[0] = nrm[0] / l;
+        normalOut[1] = nrm[1] / l;
+        normalOut[2] = nrm[2] / l;
+        float confAniso = 0.0f;
+        if (eval[2] > 1e-12f)
+            confAniso = std::max(0.0f, std::min(1.0f, (0.5f * eval[2] - eval[0]) / (0.5f * eval[2])));
+        const float confCount = std::max(
+            0.0f, std::min(1.0f, float(nnOut) / float(splatcfg::kNormalFullNeighborCount)));
+        confOut = confAniso * confCount;
         return true;
     }
 

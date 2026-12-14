@@ -6,7 +6,6 @@
 #include "projection.hpp"
 #include "splat_glue.hpp"
 #include "splat_modifier.hpp"
-#include "splat_oracle.hpp"
 #include "splat_smooth.hpp"
 #include "spray.hpp"
 
@@ -890,8 +889,8 @@ bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float
     // Two-phase modifier commit (Flatten/Smooth/Erase): ONE application over
     // the whole painted screen region. Selection is screen-region projection
     // + front-relative depth (src/splat_modifier.hpp), never a 3D ball/shell
-    // around a marching stamp centre, and the SDF oracle is not consulted
-    // (it is stale after any modifier move/carve). Strength is the TOTAL
+    // around a marching stamp centre, and no SDF volume is consulted.
+    // Strength is the TOTAL
     // effect of the stroke, so drag speed and stamp overlap do not compound.
     if (sz.isEmpty())
         return false;
@@ -1221,8 +1220,9 @@ bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float
 
         // Fill pass: emit after the move pass, bounded by the per-stroke cap
         // and the global remaining capacity. Fill splats copy the source
-        // (pre-stroke) appearance; only `pos` differs. They are NOT stamped
-        // into the SDF oracle (same as the old per-stamp fill).
+        // (pre-stroke) appearance; only `pos` differs, and the normal is the
+        // neighbor-PCA estimate at the fill position blended toward the
+        // source splat's normal (copy when no plane/confidence).
         const size_t budget = std::min<size_t>(size_t(splatcfg::kSmoothMaxFillPerStroke),
                                                m_layers.remainingCapacity());
         size_t emitted = 0;
@@ -1246,6 +1246,12 @@ bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float
             sd.opacity = srcSplat.opacity;
             sd.falloff = srcSplat.falloff;
             for (int k = 0; k < 3; ++k) sd.normal[k] = srcSplat.normal[k];
+            {
+                float surfN[3], confN = 0.0f;
+                int nnN = 0;
+                if (grid.planeConf(fc.pos, surfN, confN, nnN))
+                    blendSplatNormal(srcSplat.normal, surfN, confN, sd.normal);
+            }
             sd.ao = srcSplat.ao;
             sd.relief = srcSplat.relief;
             if (m_layers.emitSeedsActive(&sd, 1) == 0)
@@ -2831,7 +2837,8 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // Two gathers with different roles: `hitNear` is the union over the
     // effective-hit layers and feeds ONLY the projected contacts (placement);
     // `activeNear` is today's active-only gather and feeds ONLY the PCA
-    // surface normal and the cheap AO neighbour count.
+    // surface normal (per-stroke fallback + neighbor grid), the neighbor-PCA
+    // normal pass and the cheap AO neighbour count.
     std::vector<Splat> activeNear;
     std::vector<Splat> hitNear;
 
@@ -2991,7 +2998,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // the rasterised contact cells instead of the camera plane, so a wide gap
     // between two contacts bridges at contact depth/slope rather than sagging
     // back to the press-point plane. The scalar priorD stays defined for the
-    // downstream oracle slab/logging: the plane value at the bbox midpoint
+    // downstream field/logging: the plane value at the bbox midpoint
     // when a plane was fitted, otherwise the camera/hover value untouched.
     splatglue::PriorPlane contactPlane;
     if (anyContact) {
@@ -3051,7 +3058,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // Centres sample at least one transverse visual radius inside the mask
     // (EDT shifted by the shift); the executor's thin-fit shrinks the plan
     // only when the visual radius exceeds the region inradius. Contacts,
-    // field, bbox, area, N and the oracle slab keep the ORIGINAL edt.
+    // field, bbox, area and N keep the ORIGINAL edt.
     float inradiusPx = 0.0f;
     for (float v : edt)
         if (v <= 0.0f)
@@ -3119,8 +3126,8 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     }
 
     // The splat orientation (local +Z = the dome axis) is derived PER SPLAT from
-    // the final surface normal below (SDF gradient where the splat lands on the
-    // mass, view/PCA fallback otherwise), so it is not built here.
+    // the final surface normal below (neighbor PCA blended toward the coherent
+    // per-stroke fallback), so it is not built here.
 
     // --- Place each splat: snap to the front (never behind), jitter along ray -
     // Per sample we take the front depth along its own camera ray (SDF + existing
@@ -3147,17 +3154,22 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     const float aoT = float(activeNear.size()) / splatcfg::kAoRefCount;
     float ao = std::max(splatcfg::kAoMin, 1.0f / (1.0f + aoT));
     ao = 1.0f + (ao - 1.0f) * splatcfg::kAoStrength;
-    // Stamp this stroke's footprint slab into the (non-rendered) SDF oracle so the
-    // per-splat oracle below reads the real box surface instead of the PCA/view
-    // fallback. `vf`/`n`/`priorD` are this stroke's projection frame and snap plane.
-    // The slab half-thickness is the executor's TOTAL Depth budget, so it covers
-    // the ellipsoid z-extent as well as the centre jitter (lockstep with the
-    // budget split — a stale slab would silently degrade normals/AO).
-    m_layers.activeOracle().stampRegion(edt.data(), rw, rh, vf, n, priorD, basePlan.totalHalfWorld,
-                                        0xFFFFFFFFu, 1.0f);
 
-    std::vector<SplatSeed> seeds;
-    seeds.reserve(pts.size());
+    // Pass 1 (below) places every sample exactly as before (front snap,
+    // DepthField, jitter clamp, EDT tangent) and stores {pos, tangModel,
+    // hasTang, tangStrength}; pass 2 then assigns each splat a normal from a
+    // neighbor-PCA over activeNear (pre-stroke frozen base, active layer only)
+    // plus these pass-1 positions, blended toward the coherent per-stroke
+    // fallback `outN` above. Sampling order/hashes are untouched, so positions
+    // are bit-identical to the single-pass layout.
+    struct PlacedGlue {
+        float pos[3];
+        float tangModel[3];
+        bool hasTang = false;
+        float tangStrength = 0.0f;
+    };
+    std::vector<PlacedGlue> placed;
+    placed.reserve(pts.size());
     int nSdfFront = 0, nSplatFront = 0, nVoid = 0;
     for (size_t i = 0; i < pts.size(); ++i) {
         const float sx = pts[i].x, sy = pts[i].y;
@@ -3233,34 +3245,13 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         }
         const QVector3D pos = QVector3D(P.x, P.y, P.z) + rd * wz;
 
-        SplatSeed sd;
-        sd.pos[0] = pos.x();
-        sd.pos[1] = pos.y();
-        sd.pos[2] = pos.z();
-        sd.rgb[0] = cr;
-        sd.rgb[1] = cg;
-        sd.rgb[2] = cb;
-        // Surface normal + AO: the PCA/view fallback, overridden by the SDF oracle
-        // wherever there is mass near the splat (gradient normal + SDF AO).
-        float finalN[3] = { outN[0], outN[1], outN[2] };
-        float finalAO = ao;
-        {
-            sdf::Vec on; float oao = 0.0f;
-            if (splatoracle::sample(m_layers.activeOracle(), sdf::Vec{sd.pos[0], sd.pos[1], sd.pos[2]}, on, oao)) {
-                finalN[0] = on.x; finalN[1] = on.y; finalN[2] = on.z;
-                finalAO = oao;
-            }
-        }
-        sd.normal[0] = finalN[0];
-        sd.normal[1] = finalN[1];
-        sd.normal[2] = finalN[2];
-        sd.ao = finalAO;
-        // Per-dab executor plan: this sample's EDT structure-tensor tangent
-        // (screen -> model), coherence-gated tangential elongation for
-        // Solid-like intents, and the full frame basis (X=tangent,
-        // Y=transverse, Z=final normal) as scale+quat. Degenerate tangent
-        // (blob/joint/click) leaves an isotropic dab.
-        brushexec::DabPlan dab = basePlan;
+        // Pass 1 stores the placed position and this sample's EDT
+        // structure-tensor tangent (screen -> model); normal, elongation and
+        // reframe happen in pass 2 once the neighbor grid exists.
+        PlacedGlue pl;
+        pl.pos[0] = pos.x();
+        pl.pos[1] = pos.y();
+        pl.pos[2] = pos.z();
         {
             float tang2[2] = { 0.0f, 0.0f };
             float tangStrength = 0.0f;
@@ -3268,16 +3259,73 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
                                                      int(std::lround(0.5f * widthPxDev))));
             const bool hasTang = brushexec::edtScreenTangent(edt.data(), rw, rh, sx, sy, tangWin,
                                                              tang2, tangStrength);
-            float tangModel[3] = { 0.0f, 0.0f, 0.0f };
+            pl.hasTang = hasTang;
+            pl.tangStrength = tangStrength;
+            pl.tangModel[0] = pl.tangModel[1] = pl.tangModel[2] = 0.0f;
             if (hasTang) {
                 const QVector3D tw = modelInv.mapVector(QVector3D(tang2[0], -tang2[1], 0.0f));
-                tangModel[0] = tw.x();
-                tangModel[1] = tw.y();
-                tangModel[2] = tw.z();
+                pl.tangModel[0] = tw.x();
+                pl.tangModel[1] = tw.y();
+                pl.tangModel[2] = tw.z();
             }
-            brushexec::applyTangentialElongation(dab, hasTang, tangStrength);
-            brushexec::reframe(dab, finalN, tangModel, hasTang, tangStrength);
         }
+        placed.push_back(pl);
+    }
+
+    // Pass 2: neighbor-PCA normals. The grid snapshot is activeNear positions
+    // (pre-stroke frozen base -- active layer only, per layer isolation) first,
+    // then this stroke's pass-1 positions, in that fixed order for determinism.
+    // `activeNear` was gathered with the bbox-scale `gatherR`, which covers Rn.
+    const float normalRn = std::max(splatcfg::kNormalNeighborScale *
+                                        basePlan.visualTransverseLogicalPx * wppLogical,
+                                    splatcfg::kNormalNeighborFloor);
+    std::vector<float> gridPos;
+    gridPos.reserve(3 * (activeNear.size() + placed.size()));
+    for (const Splat &sp : activeNear) {
+        gridPos.push_back(sp.pos[0]);
+        gridPos.push_back(sp.pos[1]);
+        gridPos.push_back(sp.pos[2]);
+    }
+    for (const PlacedGlue &pl : placed) {
+        gridPos.push_back(pl.pos[0]);
+        gridPos.push_back(pl.pos[1]);
+        gridPos.push_back(pl.pos[2]);
+    }
+    splatsmooth::NeighborGrid normalGrid;
+    normalGrid.build(gridPos.data(), int(gridPos.size() / 3), normalRn);
+
+    std::vector<SplatSeed> seeds;
+    seeds.reserve(placed.size());
+    for (const PlacedGlue &pl : placed) {
+        SplatSeed sd;
+        sd.pos[0] = pl.pos[0];
+        sd.pos[1] = pl.pos[1];
+        sd.pos[2] = pl.pos[2];
+        sd.rgb[0] = cr;
+        sd.rgb[1] = cg;
+        sd.rgb[2] = cb;
+        // Surface normal: neighbor PCA blended continuously toward the coherent
+        // per-stroke fallback `outN`; no plane (or ~zero confidence) keeps the
+        // fallback. AO is the density AO computed above for every seed.
+        float finalN[3] = { outN[0], outN[1], outN[2] };
+        {
+            float surfN[3], confN = 0.0f;
+            int nnN = 0;
+            if (normalGrid.planeConf(pl.pos, surfN, confN, nnN))
+                blendSplatNormal(outN, surfN, confN, finalN);
+        }
+        sd.normal[0] = finalN[0];
+        sd.normal[1] = finalN[1];
+        sd.normal[2] = finalN[2];
+        sd.ao = ao;
+        // Per-dab executor plan: this sample's stored EDT tangent,
+        // coherence-gated tangential elongation for Solid-like intents, and the
+        // full frame basis (X=tangent, Y=transverse, Z=final normal) as
+        // scale+quat. Degenerate tangent (blob/joint/click) leaves an
+        // isotropic dab.
+        brushexec::DabPlan dab = basePlan;
+        brushexec::applyTangentialElongation(dab, pl.hasTang, pl.tangStrength);
+        brushexec::reframe(dab, finalN, pl.tangModel, pl.hasTang, pl.tangStrength);
         sd.scale[0] = dab.scale[0];
         sd.scale[1] = dab.scale[1];
         sd.scale[2] = dab.scale[2];
@@ -3463,28 +3511,13 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
     float ao = std::max(splatcfg::kAoMin, 1.0f / (1.0f + aoT));
     ao = 1.0f + (ao - 1.0f) * splatcfg::kAoStrength;
 
-    // Stamp this cloud's footprint slab into the (non-rendered) SDF oracle so a
-    // splat landing on the piece gets the real surface normal (spray in air stays
-    // on the view-normal fallback). Plane = camera plane through the cursor.
-    // Slab half-thickness = the executor's TOTAL Depth budget (covers the
-    // ellipsoid z-extent + jitter, in lockstep with the budget split).
-    {
-        ViewFrame vf;
-        const QMatrix4x4 model = m_window->modelMatrix();
-        std::copy(model.constData(), model.constData() + 16, vf.model);
-        vf.camDist = camDist;
-        vf.tanHalfFov = std::tan(kFovDeg * 0.5f * kDeg2Rad);
-        vf.aspect = sz.height() > 0 ? float(sz.width()) / float(sz.height()) : 1.0f;
-        vf.fbW = sz.width();
-        vf.fbH = sz.height();
-        const float planeD = QVector3D::dotProduct(P0m, n);
-        m_layers.activeOracle().stampRegion(edt.data(), rw, rh, vf,
-                               sdf::Vec{float(n.x()), float(n.y()), float(n.z())}, planeD,
-                               basePlan.totalHalfWorld, 0xFFFFFFFFu, 1.0f);
-    }
-
-    std::vector<SplatSeed> seeds;
-    seeds.reserve(size_t(N));
+    // Pass 1 (below) places this stamp's seeds exactly as before (hash order
+    // unchanged) and stores their positions; pass 2 assigns each splat a normal
+    // from a neighbor-PCA over `aoNear` plus these seed positions, blended
+    // toward the view normal. `aoR` >= 8*sigmaTransverse >= Rn (visual radius
+    // <= 2.86*sigma), so the existing `aoNear` gather covers the neighborhood.
+    std::vector<std::array<float, 3>> placedPos;
+    placedPos.reserve(size_t(N));
     for (int s = 0; s < N; ++s) {
         // Uniform-by-area disk sampling within the compensated radius:
         // rr = sampleRadPx*sqrt(u), th = 2*pi*v.
@@ -3499,31 +3532,57 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
         const float wz = (sprayHash01(nonce + s * 131 + 3, s * 57 + 7) - 0.5f) *
                          2.0f * basePlan.jitterHalfWorld;
         const QVector3D mb = modelInv.map(P0 + QVector3D(px * wpp, -py * wpp, 0.0f)) + n * wz;
+        placedPos.push_back({ float(mb.x()), float(mb.y()), float(mb.z()) });
+    }
+
+    // Pass 2: neighbor-PCA normals. The grid snapshot is `aoNear` positions
+    // (existing active-layer splats near the stamp, including earlier stamps of
+    // this drag) first, then this stamp's pass-1 positions, in fixed order.
+    const float normalRn = std::max(splatcfg::kNormalNeighborScale *
+                                        basePlan.visualTransverseLogicalPx * wppLogical,
+                                    splatcfg::kNormalNeighborFloor);
+    std::vector<float> gridPos;
+    gridPos.reserve(3 * (aoNear.size() + placedPos.size()));
+    for (const Splat &sp : aoNear) {
+        gridPos.push_back(sp.pos[0]);
+        gridPos.push_back(sp.pos[1]);
+        gridPos.push_back(sp.pos[2]);
+    }
+    for (const std::array<float, 3> &pp : placedPos) {
+        gridPos.push_back(pp[0]);
+        gridPos.push_back(pp[1]);
+        gridPos.push_back(pp[2]);
+    }
+    splatsmooth::NeighborGrid normalGrid;
+    normalGrid.build(gridPos.data(), int(gridPos.size() / 3), normalRn);
+
+    const float fallbackN[3] = { float(n.x()), float(n.y()), float(n.z()) };
+    std::vector<SplatSeed> seeds;
+    seeds.reserve(placedPos.size());
+    for (const std::array<float, 3> &pp : placedPos) {
         SplatSeed sd;
-        sd.pos[0] = mb.x();
-        sd.pos[1] = mb.y();
-        sd.pos[2] = mb.z();
+        sd.pos[0] = pp[0];
+        sd.pos[1] = pp[1];
+        sd.pos[2] = pp[2];
         sd.rgb[0] = cr;
         sd.rgb[1] = cg;
         sd.rgb[2] = cb;
-        // Free spray has no real surface to derive a normal from, so the fallback
-        // is the view normal (soft, coherent); the SDF oracle overrides it where
-        // the spray lands on the real mass.
-        float finalN[3] = { float(n.x()), float(n.y()), float(n.z()) };
-        float finalAO = ao;
+        // Surface normal: neighbor PCA blended continuously toward the view
+        // normal (the coherent fallback); no plane (or ~zero confidence) keeps
+        // the fallback. AO is the density AO computed above for every seed.
+        float finalN[3] = { fallbackN[0], fallbackN[1], fallbackN[2] };
         {
-            sdf::Vec on; float oao = 0.0f;
-            if (splatoracle::sample(m_layers.activeOracle(), sdf::Vec{sd.pos[0], sd.pos[1], sd.pos[2]}, on, oao)) {
-                finalN[0] = on.x; finalN[1] = on.y; finalN[2] = on.z;
-                finalAO = oao;
-            }
+            float surfN[3], confN = 0.0f;
+            int nnN = 0;
+            if (normalGrid.planeConf(pp.data(), surfN, confN, nnN))
+                blendSplatNormal(fallbackN, surfN, confN, finalN);
         }
         sd.normal[0] = finalN[0];
         sd.normal[1] = finalN[1];
         sd.normal[2] = finalN[2];
-        sd.ao = finalAO;
-        // Per-dab frame: final normal + stamp tangent (re-orthonormalized);
-        // scales/opacity/falloff/relief come from the shared executor plan.
+        sd.ao = ao;
+        // Per-dab frame: final normal + stamp tangent (re-orthonormalized,
+        // stamp-global); scales/opacity/falloff/relief from the executor plan.
         brushexec::DabPlan dab = basePlan;
         brushexec::reframe(dab, finalN, tangModel, hasTang, tangentStrength);
         sd.scale[0] = dab.scale[0];

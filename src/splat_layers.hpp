@@ -16,8 +16,9 @@
 // visibility/active/relayout, dirty mapping, the global cap and determinism.
 //
 // Each layer owns its own SplatVolume (the source of truth for that layer's
-// splats) and its own SdfVolume oracle (per-splat normals/AO; never rendered), so
-// brushes that operate on the active layer stay isolated from the others.
+// splats), so brushes that operate on the active layer stay isolated from the
+// others. Each layer also carries a persisted SdfVolume oracle field, retained
+// solely for project-format compatibility (see the member below).
 //
 // COMPOSITE MIRROR
 // ----------------
@@ -32,9 +33,14 @@ struct SplatLayer {
     bool visible = true;
     // Glue hit surface (placement only): when effective (hit && visible) this
     // layer's splats decide where glue strokes land, never where they are
-    // emitted/normalled/oracle-stamped (those stay active-only). Default ON.
+    // emitted/normalled (those stay active-only). Default ON.
     bool hit = true;
     SplatVolume volume;
+    // Persisted oracle field, retained ONLY for project-format compatibility:
+    // it is serialized per layer, so removing it would be a format bump.
+    // Emission no longer stamps or samples it (normals come from neighbor PCA,
+    // AO from density); new drawings serialize an empty oracle. Removal is a
+    // deferred follow-up.
     SdfVolume oracle;
     // Cell key (emission cell) -> absolute indices into the composite where this
     // layer's splats live. Rebuilt by relayout(); appended to by emission.

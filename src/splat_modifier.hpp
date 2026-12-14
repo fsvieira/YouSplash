@@ -19,8 +19,8 @@
 //     behind = frontDepth(px) - dot(pos, nView) (>= ~0 inside the scene).
 //     Erase carves `[-frontTol, eraseDepth * R_splat]` behind the front;
 //     Flatten/Smooth move only the front layer (`behind <= frontTol +
-//     maxScale`). The SDF oracle is deliberately NOT an authority here (it
-//     is stale after any modifier move/carve).
+//     maxScale`). No SDF volume is an authority here (it would be stale
+//     after any modifier move/carve).
 //
 // No Qt, no Vulkan: only the EDT array and projected splats are passed in,
 // so tests/splat_modifier_gate.cpp and tests/splat_erase_gate.cpp validate

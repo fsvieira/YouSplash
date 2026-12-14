@@ -239,6 +239,16 @@ inline constexpr float kAoMin         = 0.40f; // darkest AO (dense crevice)
 inline constexpr float kAoStrength    = 1.0f;  // 0 = off, 1 = full (density AO)
 inline constexpr float kAoRadiusScale = 2.0f;  // AO query radius = scale * brush radius
 
+// --- Normal estimation (neighbor PCA at emission) ---------------------------
+// New splats get their normal from a Gaussian-weighted PCA of neighboring
+// splat positions (existing active-layer splats plus this stroke/stamp's own
+// placed positions), blended continuously with a coherent fallback (glue:
+// per-stroke PCA/view normal; live: view normal). Rn is derived per site as
+// max(kNormalNeighborScale * visualTransverseWorld, kNormalNeighborFloor).
+inline constexpr float kNormalNeighborScale = 2.0f; // Rn = scale * visual transverse radius
+inline constexpr float kNormalNeighborFloor = 4.0f * kCellSize; // mirrors the Smooth Rn floor
+inline constexpr int   kNormalFullNeighborCount = 8; // neighbors for full confidence
+
 // --- Forward shading (splat.vert/.frag) -------------------------------------
 // Each splat carries a model-space surface normal + a baked AO + a baked
 // relief (offset 19). The fragment shader perturbs the normal per pixel with
@@ -251,21 +261,6 @@ inline constexpr float kAoRadiusScale = 2.0f;  // AO query radius = scale * brus
 inline constexpr float kReliefDefault = 0.25f; // Relevo default (dab dome); also the SplatSeed default
 inline constexpr float kReliefMax     = 1.0f;  // Relevo slider upper bound
 inline constexpr float kAmbient       = 0.35f; // diffuse ambient term (shader mirror)
-
-// --- SDF oracle (normals/AO from the SDF gradient, per splat) ---------------
-// The oracle (src/splat_oracle.hpp) overrides a splat's normal/AO with the real
-// SDF surface wherever there is MASS near the point (d < kEmpty - gradEps), with
-// NO band cutoff, so deep-interior splats also adopt the nearest face normal
-// (the gradient points to the nearest surface even inside the solid). Off the
-// mass (spray in air) the caller keeps its view/PCA fallback. The normal is the
-// normalized SDF gradient (outward, 6 taps); AO is N taps sampled along that
-// normal (crevice -> occ -> darker). All in world units via
-// SdfVolume::voxelSize(). Deterministic, Qt-free, reused by the gates.
-inline constexpr float kSdfGradEps     = 1.0f;  // gradient epsilon = eps*voxelSize
-inline constexpr int   kSdfAoSteps     = 4;     // AO taps along the normal
-inline constexpr float kSdfAoStepScale = 2.0f;  // h_i = scale*i*voxelSize (world)
-inline constexpr float kSdfAoStrength  = 6.0f;  // ao = 1 - strength*occ
-inline constexpr float kSdfAoMin       = 0.35f; // darkest AO (deep crevice)
 
 // Glue contact tolerance (device px): a sample/contact at screen distance
 // <= brushTolPx from a projected splat counts as covering it (the front

@@ -246,6 +246,30 @@ inline void splatSheetNormal(const float dsdx, const float dsdy, const float pla
     out[0] = n[0]; out[1] = n[1]; out[2] = n[2];
 }
 
+// Blend a coherent fallback normal with a surface (neighbor-PCA) normal by
+// `conf` in [0,1]: orient `surfN` toward `fallback` (flip when dot < 0, sign of
+// an eigenvector is arbitrary), then out = normalize(fallback + (surfN -
+// fallback) * conf). Degenerate blended sum -> fallback. At conf 0 this returns
+// the (normalized) fallback exactly; at conf 1 the oriented surface normal.
+// Aliasing-safe (inputs are copied first).
+inline void blendSplatNormal(const float fallback[3], const float surfN[3], float conf, float out[3]) {
+    const float fb[3] = { fallback[0], fallback[1], fallback[2] };
+    float sn[3] = { surfN[0], surfN[1], surfN[2] };
+    const float c = std::max(0.0f, std::min(1.0f, conf));
+    if (sn[0] * fb[0] + sn[1] * fb[1] + sn[2] * fb[2] < 0.0f) {
+        sn[0] = -sn[0]; sn[1] = -sn[1]; sn[2] = -sn[2];
+    }
+    float v[3] = { fb[0] + (sn[0] - fb[0]) * c,
+                   fb[1] + (sn[1] - fb[1]) * c,
+                   fb[2] + (sn[2] - fb[2]) * c };
+    const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (!(l > 1e-12f) || !std::isfinite(l)) {
+        out[0] = fb[0]; out[1] = fb[1]; out[2] = fb[2];
+        return;
+    }
+    out[0] = v[0] / l; out[1] = v[1] / l; out[2] = v[2] / l;
+}
+
 // Weighted merge of `n` splats (opacity/volume weighted, parallel-axis theorem).
 // The combined covariance is re-encoded into (quat, scale); color is the weighted
 // mean; opacity saturates (source-over composition 1 - Π(1 - op_i)). Deterministic

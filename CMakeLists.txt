@@ -252,14 +252,6 @@ target_include_directories(brush_executor_gate PRIVATE src)
 add_executable(splat_normal_gate tests/splat_normal_gate.cpp)
 target_include_directories(splat_normal_gate PRIVATE src)
 
-# Splat SDF-oracle gate: the Qt-free oracle (src/splat_oracle.hpp). A point on a
-# sphere surface -> true + radial normal; a far point -> false (fallback kept);
-# AO ~ 1 on an open flat surface; AO < 1 in a concave corner; an INTERIOR point
-# of a box -> nearest-face normal (cube regression); deterministic.
-add_executable(splat_sdf_oracle_gate tests/splat_sdf_oracle_gate.cpp src/sdf.cpp src/sdf_volume.cpp)
-target_include_directories(splat_sdf_oracle_gate PRIVATE src)
-target_link_libraries(splat_sdf_oracle_gate PRIVATE Threads::Threads)
-
 # Splat layers gate: the Qt-free composite-mirror model (src/splat_layers) — a
 # single default layer reproduces the raw volume exactly; emissions append to the
 # composite tail; the active layer is forced last; hiding a layer re-bases the
