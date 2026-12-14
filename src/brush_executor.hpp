@@ -18,12 +18,22 @@
 //   * Fill = VISUAL in-plane dab radius as a fraction of the brush radius,
 //     after hardness normalization: sigma = fill*brushRadiusWorld /
 //     visualRadiusFactor(falloff), always (not only on overshoot), so the
-//     rendered grain size does not vary with Hardness.
-//   * Density = one per-area count formula for stamps and strokes, floored
-//     by an opacity-aware coverage requirement; when a safety cap binds the
-//     executor enlarges/elongates dabs to preserve dab AREA (coverage)
-//     instead of silently leaving holes, and flags `degraded` when even the
-//     aspect ceiling cannot compensate (callers log it).
+//     rendered grain size does not vary with Hardness. Shape precision is
+//     budgeted in ABSOLUTE logical px: above kVisualTransverseKneeLogicalPx
+//     the visual radius bends along a soft knee toward
+//     kMaxVisualTransverseLogicalPx (identity below the knee, Fill never
+//     fully dead), and the tangential semi-major is bounded by
+//     min(1.5*brushRadius, kMaxTangentVisualLogicalPx) — so absolute shape
+//     error no longer scales linearly with Size.
+//   * Density = a BOUNDED mean layer count lambda = max(coverageLambda,
+//     min(lambdaArea, kMaxLambda)) with N = lambda*area/dabArea, one formula
+//     for stamps and strokes. The legacy unbounded per-area term made the
+//     implied layers grow with dabArea (~Size^2) and forced cap
+//     compensation (dab enlargement) on every large stamp; with the bound
+//     the safety caps are rare again. When a cap still binds the executor
+//     enlarges/elongates dabs (inside the same absolute bounds) to preserve
+//     dab AREA (coverage) instead of silently leaving holes, and flags
+//     `degraded` when the bounds cannot compensate (callers log it).
 //   * Alpha x Flow = per-dab opacity (unchanged); live stamp spacing derives
 //     from the transverse visual radius (bounded by the brush footprint).
 //   * Relief is shading only — never geometry/count.
@@ -69,6 +79,29 @@ inline float solidnessOf(const toolintent::PaintIntent &intent) {
     return grain * dens;
 }
 
+// Soft-knee absolute cap for the transverse visual radius (logical px):
+// identity at/below the knee, then an exponential approach to the asymptote
+// with unit slope at the knee (C1-smooth, never a hard clamp — Fill keeps a
+// diminishing but nonzero effect at large Sizes).
+inline float softCapTransverse(float visualPx) {
+    const float knee = splatcfg::kVisualTransverseKneeLogicalPx;
+    const float cap = splatcfg::kMaxVisualTransverseLogicalPx;
+    if (!(visualPx > knee) || !(cap > knee))
+        return visualPx;
+    const float span = cap - knee;
+    return knee + span * (1.0f - std::exp(-(visualPx - knee) / span));
+}
+
+// Absolute bound on the tangential VISUAL semi-major (logical px): the
+// footprint fraction, additionally capped in absolute px so elongation
+// cannot grow with Size without limit. 0 when the footprint is degenerate.
+inline float tangentBoundLogicalPx(float footprintPx) {
+    if (!(footprintPx > 0.0f))
+        return 0.0f;
+    return std::min(splatcfg::kMaxTangentVisualFootprintFrac * footprintPx,
+                    splatcfg::kMaxTangentVisualLogicalPx);
+}
+
 // Per-dab frame input (model space). `tangentStrength` 0..1: live stamps use
 // the smoothed stamp-to-stamp direction confidence, the glue commit uses the
 // EDT structure-tensor coherence at the sample. Ignored when hasTangent is
@@ -106,6 +139,7 @@ struct DabPlan {
     bool degraded = false;       // caps bound and compensation hit the aspect ceiling
     float elongation = 1.0f;     // sigma_tangent / sigma_transverse actually used
     float solidness = 0.0f;
+    float layerLambda = 0.0f;    // mean layers the count formula asked for (before caps)
 };
 
 // Orthonormal frame from (normal, tangent): normal normalized (degenerate ->
@@ -220,34 +254,43 @@ inline DabPlan resolve(const toolintent::PaintIntent &intent, float worldPerLogi
     const float tangDrive = tStrength * plan.solidness;
     plan.elongation = 1.0f + (splatcfg::kMaxTangentialAspect - 1.0f) * tangDrive;
     plan.footprintRadiusLogicalPx = footprintPx;
-    // Hard footprint bound: the semi-major axis never exceeds 1.5 brush radii
-    // (see kMaxTangentVisualFootprintFrac) — a longer ellipse spikes out of
-    // the stroke at every direction change, joint and stroke end.
-    const float tangBoundPx =
-        footprintPx > 0.0f ? splatcfg::kMaxTangentVisualFootprintFrac * footprintPx : 0.0f;
+    // Hard footprint+absolute bound: the semi-major axis never exceeds
+    // 1.5 brush radii nor kMaxTangentVisualLogicalPx — a longer ellipse
+    // spikes out of the stroke at every direction change, joint and end.
+    const float tangBoundPx = tangentBoundLogicalPx(footprintPx);
 
     // Hardness-normalized in-plane grain: sigma = visual / V, ALWAYS. The
     // visual radius is `fill * brushRadius` (logical px), floored so tiny
-    // brushes keep a visible dot.
+    // brushes keep a visible dot, then soft-capped in absolute px (identity
+    // below the knee) so shape error stops scaling with Size.
     const float fill = std::max(splatcfg::kFillMin, std::min(splatcfg::kFillMax, intent.grain));
-    float visualTransPx = std::max(splatcfg::kMinVisualRadiusLogicalPx, fill * footprintPx);
+    float visualTransPx =
+        softCapTransverse(std::max(splatcfg::kMinVisualRadiusLogicalPx, fill * footprintPx));
     float visualTangPx = visualTransPx * plan.elongation;
     if (tangBoundPx > 0.0f && visualTangPx > tangBoundPx) {
         visualTangPx = tangBoundPx;
         plan.elongation = visualTransPx > 0.0f ? visualTangPx / visualTransPx : 1.0f;
     }
 
-    // ---- Count: one formula for stamps and strokes -------------------------
-    // Area term (legacy-calibrated logical density) + opacity-aware coverage
-    // floor, whichever asks for more dabs. Both scale with region area; the
-    // floor scales inversely with dab area, so a normalized (smaller) dab
-    // automatically requests more of them instead of leaving holes.
+    // ---- Count: one bounded-lambda formula for stamps and strokes ----------
+    // lambda = max(lambda_cov, min(lambda_area, kMaxLambda)), N = lambda *
+    // area / dabArea. lambda_area (= Density*kSplatsPerLogicalArea*dabArea,
+    // the old per-area term expressed as layers) is BOUNDED: unbounded it
+    // grew ~Size^2 (dabArea), so at Size 50 every stamp hit the safety cap
+    // and cap compensation enlarged dabs — the opposite of shape precision.
+    // The opacity-aware coverage floor is unchanged and still dominates for
+    // low-opacity presets (Watercolor lambda_cov ~11-17). Both terms scale
+    // with region area; the count scales inversely with dab area, so a
+    // normalized (smaller) dab automatically requests more of them.
     const float areaPx2 = std::max(0.0f, regionAreaLogicalPx2);
     const float coverage = clamp01(intent.coverage);
-    const double nArea = double(coverage) * double(splatcfg::kSplatsPerLogicalArea) * double(areaPx2);
     const float dabAreaPx2 = std::max(1e-9f, kPi * visualTransPx * visualTangPx);
-    const double nCov = double(coverageLambda(coverage, plan.opacity)) * double(areaPx2) / double(dabAreaPx2);
-    double nRawD = std::max(nArea, nCov);
+    const float lambdaAreaRaw =
+        float(double(coverage) * double(splatcfg::kSplatsPerLogicalArea) * double(dabAreaPx2));
+    const float lambdaArea = std::min(lambdaAreaRaw, splatcfg::kMaxLambda);
+    const float lambda = std::max(coverageLambda(coverage, plan.opacity), lambdaArea);
+    plan.layerLambda = lambda;
+    double nRawD = double(lambda) * double(areaPx2) / double(dabAreaPx2);
     nRawD = std::max(nRawD, double(splatcfg::kMinSplatsPerStamp));
     const int nRaw = int(std::lround(nRawD));
     plan.splatsUncapped = nRaw;
@@ -256,8 +299,10 @@ inline DabPlan resolve(const toolintent::PaintIntent &intent, float worldPerLogi
     // ---- Cap compensation: preserve dab AREA, never silently hole ---------
     // Compensation respects the same shape policy as the base dab: tangent
     // growth is scaled by tangDrive (Solid-like + usable tangent only) and
-    // hard-bounded by tangBoundPx. Unbounded tangent growth here was the
-    // Size-50 stray-splat bug (225 logical px semi-major vs a 50px brush).
+    // hard-bounded by tangBoundPx (footprint fraction AND absolute cap).
+    // Unbounded tangent growth here was the Size-50 stray-splat bug
+    // (225 logical px semi-major vs a 50px brush). With bounded-lambda
+    // counts this path is a rare safety net, not the large-Size default.
     // When the bounds prevent full area preservation the count stays capped
     // and `degraded` is set (logged by the emitters) — a slightly thinner
     // cloud beats ellipses spiking out of the stroke.
@@ -288,7 +333,15 @@ inline DabPlan resolve(const toolintent::PaintIntent &intent, float worldPerLogi
         //    ceiling and the footprint bound.
         if (neededArea > 1.0f && visualTransPx > 0.0f) {
             const float sUniform = std::sqrt(neededArea);
-            const float transCap = std::max(visualTransPx, splatcfg::kCapCompMaxTransverseFrac * footprintPx);
+            // Compensation growth respects the same absolute shape bounds as
+            // the base dab (soft-knee asymptote on the transverse axis, the
+            // tangent bound above): enlarging past them to chase the legacy
+            // layer count would trade shape precision away again. Whatever
+            // the bounds cannot preserve is flagged `degraded` below.
+            const float transCap = std::max(
+                visualTransPx,
+                std::min(splatcfg::kCapCompMaxTransverseFrac * footprintPx,
+                         splatcfg::kMaxVisualTransverseLogicalPx));
             const float sTrans = std::min(sUniform, transCap / visualTransPx);
             const float sTang = neededArea / std::max(sTrans, 1e-12f);
             visualTransPx *= sTrans;
@@ -388,8 +441,8 @@ inline void scaleInPlane(DabPlan &plan, float factor) {
 // arbitrarily, which is what sent stray splats out of the line at Size 50
 // (the old grow-only version preserved cap-compensation's huge tangent
 // even where the tangent estimate was meaningless). The target is bounded
-// by kMaxTangentialAspect (solidness x coherence) and by the footprint
-// bound (1.5 brush radii). Transverse axis, sigma_z and jitter untouched.
+// by kMaxTangentialAspect (solidness x coherence) and by the tangent bound
+// (1.5 brush radii AND the absolute px cap). Transverse/sigma_z untouched.
 inline void applyTangentialElongation(DabPlan &plan, bool tangentUsed, float tangentStrength) {
     if (!(plan.sigmaTransverseWorld > 0.0f) || !(plan.visualTransverseLogicalPx > 0.0f))
         return;
@@ -399,7 +452,7 @@ inline void applyTangentialElongation(DabPlan &plan, bool tangentUsed, float tan
                     : 1.0f;
     float targetVisual = plan.visualTransverseLogicalPx * elong;
     if (plan.footprintRadiusLogicalPx > 0.0f) {
-        const float bound = splatcfg::kMaxTangentVisualFootprintFrac * plan.footprintRadiusLogicalPx;
+        const float bound = tangentBoundLogicalPx(plan.footprintRadiusLogicalPx);
         targetVisual = std::min(targetVisual, bound);
     }
     targetVisual = std::max(targetVisual, plan.visualTransverseLogicalPx);

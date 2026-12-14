@@ -444,6 +444,28 @@ int main() {
                   "field: at(pixel) reads the matching cell");
         }
 
+        // (g2) Bounded cell size: glueFieldGridFor keeps the classic 96 grid
+        //      for ordinary bboxes and raises it (bounded) on huge ones; the
+        //      field derives its resolution from the supplied contact grid.
+        {
+            CHECK(splatglue::glueFieldGridFor(splatglue::BBox{ 0, 0, 400, 200 }) ==
+                      splatglue::kGlueFieldGrid,
+                  "field grid: ordinary bbox keeps the 96 grid");
+            CHECK(splatglue::glueFieldGridFor(splatglue::BBox{ 0, 0, 1199, 100 }) == 100,
+                  "field grid: 1200px bbox raises the grid to ~12px cells");
+            CHECK(splatglue::glueFieldGridFor(splatglue::BBox{ 0, 0, 4000, 100 }) ==
+                      splatglue::kGlueFieldGridMax,
+                  "field grid: huge bbox clamps at the cost bound");
+            const int R2 = 48;
+            std::vector<float> F2(size_t(R2) * size_t(R2), 0.7f);
+            std::vector<uint8_t> M2(size_t(R2) * size_t(R2), 1);
+            splatglue::DepthField f2;
+            f2.build(F2, M2, bb, 0.0f, 0.05f);
+            CHECK(f2.gridSize() == R2 && std::fabs(f2.cellDepth(24, 24) - 0.7f) < 1e-3f &&
+                      std::fabs(f2.at(47.5f, 47.5f) - 0.7f) < 1e-3f,
+                  "field grid: build derives resolution from the contact grid");
+        }
+
         // (h)-(n) Contact-plane prior: the void relaxes to a robust plane fitted
         // over the contact cells (not the camera plane) when contacts exist.
         const auto planarGrid = [&](float a, float b, float cMid) {

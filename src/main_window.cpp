@@ -2882,7 +2882,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // the front found there. Used both to bound which splats enter the query and
     // as the per-pixel coverage in frontSplatDepth. (Intent-derived width,
     // so mid-drag Size changes cannot move this stroke's tolerance.)
-    const float brushTolPx = std::max(4.0f, 0.5f * widthPxDev);
+    const float brushTolPx = splatcfg::brushTolPx(widthPxDev); // 0.5*width, absolute-capped
 
     // (b) Pre-stroke splats projected into the region (edt <= 0): contacts from
     // the effective-hit union (m_glueHitBase), PCA/AO from the active layer only
@@ -2968,8 +2968,8 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // fitted contact plane -> hover plane -> camera plane.
     std::vector<float> fieldF;
     std::vector<uint8_t> fieldMask;
-    splatglue::rasterizeContacts(projSplats, bb, splatglue::kGlueFieldGrid, brushTolPx, fieldF,
-                                 fieldMask);
+    const int fieldGrid = splatglue::glueFieldGridFor(bb); // bounded cell size on huge bboxes
+    splatglue::rasterizeContacts(projSplats, bb, fieldGrid, brushTolPx, fieldF, fieldMask);
     float fmin = 0.0f, fmax = 0.0f;
     bool anyContact = false;
     for (size_t c = 0; c < fieldF.size(); ++c) {
@@ -3264,7 +3264,8 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         {
             float tang2[2] = { 0.0f, 0.0f };
             float tangStrength = 0.0f;
-            const int tangWin = std::max(4, std::min(20, int(std::lround(0.5f * widthPxDev))));
+            const int tangWin = std::max(4, std::min(splatcfg::kEdtTangentWindowMaxPx,
+                                                     int(std::lround(0.5f * widthPxDev))));
             const bool hasTang = brushexec::edtScreenTangent(edt.data(), rw, rh, sx, sy, tangWin,
                                                              tang2, tangStrength);
             float tangModel[3] = { 0.0f, 0.0f, 0.0f };
@@ -3295,7 +3296,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     YS_LOG("glue/field",
             "grid=%d sigma=%.5f Dcam=%.5f min=%.5f max=%.5f mean=%.5f irls=%d iters=%d ms=%.1f "
             "priorPlane=%d a=%.6f b=%.6f c=%.6f contacts=%d",
-            splatglue::kGlueFieldGrid, fieldSigma, priorD, field.min(), field.max(), field.mean(),
+            field.gridSize(), fieldSigma, priorD, field.min(), field.max(), field.mean(),
             splatglue::kGlueFieldIrls, splatglue::kGlueFieldIters, fieldMs,
             contactPlane.valid ? 1 : 0, contactPlane.a, contactPlane.b, contactPlane.c,
             contactPlane.count);
@@ -3306,9 +3307,9 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         char pos[256];
         int off = 0;
         pos[0] = '\0';
-        for (int j = 0; j < splatglue::kGlueFieldGrid; ++j)
-            for (int i = 0; i < splatglue::kGlueFieldGrid; ++i) {
-                const size_t c = size_t(j) * size_t(splatglue::kGlueFieldGrid) + size_t(i);
+        for (int j = 0; j < fieldGrid; ++j)
+            for (int i = 0; i < fieldGrid; ++i) {
+                const size_t c = size_t(j) * size_t(fieldGrid) + size_t(i);
                 if (!fieldMask[c] || (field.cellDepth(i, j) - fieldF[c]) <= thr)
                     continue;
                 if (shown < 6 && off < int(sizeof(pos)) - 24)
@@ -3335,13 +3336,11 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         if (fp) {
             std::fprintf(fp, "x,y,F,D\n");
             const float spanX = float(bb.x1 - bb.x0), spanY = float(bb.y1 - bb.y0);
-            for (int j = 0; j < splatglue::kGlueFieldGrid; ++j) {
-                const float gy =
-                    float(bb.y0) + spanY * float(j) / float(splatglue::kGlueFieldGrid - 1);
-                for (int i = 0; i < splatglue::kGlueFieldGrid; ++i) {
-                    const float gx =
-                        float(bb.x0) + spanX * float(i) / float(splatglue::kGlueFieldGrid - 1);
-                    const size_t c = size_t(j) * size_t(splatglue::kGlueFieldGrid) + size_t(i);
+            for (int j = 0; j < fieldGrid; ++j) {
+                const float gy = float(bb.y0) + spanY * float(j) / float(fieldGrid - 1);
+                for (int i = 0; i < fieldGrid; ++i) {
+                    const float gx = float(bb.x0) + spanX * float(i) / float(fieldGrid - 1);
+                    const size_t c = size_t(j) * size_t(fieldGrid) + size_t(i);
                     const float dCell = field.cellDepth(i, j);
                     std::fprintf(fp, "%.2f,%.2f,%.6f,%.6f\n", gx, gy,
                                  fieldMask[c] ? fieldF[c] : 0.0f, dCell);
@@ -3633,7 +3632,7 @@ void PlaneRenderer::updateGlueHover(const QPointF &cursorDevicePx)
     const QPointF cur = cursorDevicePx;
     // Hit tolerance: the splats are tiny (a few px), so use the BRUSH screen
     // radius, otherwise the cursor falls between splats and never hits the cloud.
-    const float brushTolPx = std::max(4.0f, 0.5f * m_brushWidthPx);
+    const float brushTolPx = splatcfg::brushTolPx(m_brushWidthPx); // 0.5*width, absolute-capped
     int nCand = 0, nHit = 0;
     const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> noBases;
     for (float t = 0.0f; t <= tmax; t += step) {

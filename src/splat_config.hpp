@@ -46,6 +46,9 @@ inline constexpr int   kMaxSplatsPerStamp = 400;    // density -> N clamp (max)
 // world formula produced per logical px^2 at the reference stroke depth:
 // 25000 * (2*3*tan(22.5deg)/800)^2 ~= 0.24); emitters no longer use it.
 inline constexpr float kSplatsPerArea     = 25000.0f; // N per world unit^2 at dens=1 (legacy)
+// Executor density calibration: the area-derived layer count is
+// lambda_area = Density * kSplatsPerLogicalArea * dabAreaPx2 (bounded by
+// kMaxLambda below — the per-area term no longer emits an unbounded count).
 inline constexpr float kSplatsPerLogicalArea = 0.24f; // N per logical px^2 at dens=1 (executor)
 
 // SplatGlue defers the whole stroke to one commit on mouse-up, so a long drag
@@ -131,6 +134,22 @@ inline constexpr float kMaxCapAspect = 6.0f;        // cap-compensation aspect c
 // radii) — ellipses that spike out of the stroke at every direction wobble,
 // joint and stroke end ("splats coming out of the line").
 inline constexpr float kMaxTangentVisualFootprintFrac = 1.5f; // visualTangent <= x * brushRadius
+// Absolute shape bounds (brush-quality plan): shape precision is budgeted in
+// ABSOLUTE logical px, not only as fractions of Size. Below the knee the
+// transverse visual radius is exactly fill*Size (byte-identical small-Size
+// behaviour); above it a soft (exponential) knee bends the radius toward the
+// asymptote, so the Fill slider keeps a small effect at large Sizes instead
+// of going dead against a hard clamp. The tangential semi-major is bounded
+// by min(kMaxTangentVisualFootprintFrac*Size, kMaxTangentVisualLogicalPx).
+inline constexpr float kVisualTransverseKneeLogicalPx = 12.0f; // identity below this visual radius
+inline constexpr float kMaxVisualTransverseLogicalPx  = 18.0f; // soft-knee asymptote (never reached)
+inline constexpr float kMaxTangentVisualLogicalPx     = 24.0f; // absolute semi-major ceiling
+// Bounded layer count: the area-derived mean layer count lambda_area
+// (= Density*kSplatsPerLogicalArea*dabArea, historically unbounded so it
+// grew with Size^2 and made cap compensation the normal path at large
+// Sizes) is capped here; the opacity-aware coverage floor (coverageLambda)
+// can still ask for more. See brush_executor.hpp resolve().
+inline constexpr float kMaxLambda = 16.0f; // cap on the area-derived layer count
 // Cap compensation never grows the transverse visual radius past this
 // fraction of the brush radius (the centre band stays at least the medial
 // ribbon width); extra area goes into tangential elongation instead.
@@ -247,6 +266,27 @@ inline constexpr int   kSdfAoSteps     = 4;     // AO taps along the normal
 inline constexpr float kSdfAoStepScale = 2.0f;  // h_i = scale*i*voxelSize (world)
 inline constexpr float kSdfAoStrength  = 6.0f;  // ao = 1 - strength*occ
 inline constexpr float kSdfAoMin       = 0.35f; // darkest AO (deep crevice)
+
+// Glue contact tolerance (device px): a sample/contact at screen distance
+// <= brushTolPx from a projected splat counts as covering it (the front
+// query and the DepthField contact raster). The tolerance bridges the gaps
+// between splat disks, which are a few px — it does NOT need to scale with
+// the brush forever: uncapped (0.5*width), Size 50 at dpr 2 tolerated 100
+// device px, letting contacts pin the field/front from a full brush width
+// away. Capped in absolute device px; Size <= ~16 at dpr 2 is unchanged.
+inline constexpr float kBrushTolMaxPx = 32.0f; // device px ceiling for brushTolPx()
+inline float brushTolPx(float widthPxDev) {
+    return std::min(kBrushTolMaxPx, std::max(4.0f, 0.5f * widthPxDev));
+}
+// EDT structure-tensor tangent window ceiling (device px, brush_executor::
+// edtScreenTangent): the window scales with stroke width up to this bound.
+// Widening it to 40px was evaluated under the brush-quality plan and
+// REJECTED on gate evidence: at window 40 the Size-25 glue overshoot rose
+// 3.2->4.2px and the Size-50 glue undershoot 6.4->7.8px (the wider tensor
+// window reaches stroke ends/bends and misreads the tangent there), while
+// curved-stroke metrics were unchanged — so the historical 20px ceiling
+// stays. Cost is per-commit, not per-move, either way.
+inline constexpr int kEdtTangentWindowMaxPx = 20;
 
 // --- SplatGlue dilution -----------------------------------------------------
 // Diluição (slider 0..1): how far a splat centre may sink behind the front

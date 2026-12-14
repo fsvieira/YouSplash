@@ -8,8 +8,11 @@
 //   * orthonormal dab frame + quat, click-isotropic fallback, tangent
 //     Gram-Schmidt, tangential elongation only for Solid-like intents with a
 //     confident tangent;
-//   * Density count formula (area term + opacity coverage floor), cap
-//     compensation preserving dab area, degraded flag at the aspect ceiling;
+//   * Density count formula (bounded lambda: max(coverageLambda,
+//     min(areaLambda, kMaxLambda))), cap compensation preserving dab area
+//     inside the absolute bounds, degraded flag at the aspect ceiling;
+//   * absolute shape bounds: soft-knee transverse cap (identity below the
+//     knee), absolute tangent cap, Size-50 presets never binding the stamp cap;
 //   * dab-derived stamp spacing bounds; EDT structure-tensor tangents
 //     (straight/curved/blob); thin-fit ribbon recipe; glue sink/forward as
 //     Depth-budget fractions; determinism.
@@ -306,14 +309,19 @@ static void testCountAndCapCompensation() {
     }
     // Cap compensation preserves dab AREA (coverage) when the cap binds.
     // Fixture grain 0.35 (not 0.70): compensation completes via bounded
-    // tangential growth alone, inside every shape bound.
+    // tangential growth alone, inside every shape bound. With bounded-lambda
+    // counts the uncapped Size-20 count is ~91 (lambda capped at 16), so the
+    // test cap is 45 — the safety path exercised at an artificial cap, since
+    // the real caps (400/stamp) no longer bind for presets at any Size.
     {
         const auto in = mkIntent(20, 13, 0.95f, 0.90f, 0.35f, 1.0f);
         const float area = brushexec::kPi * 20.0f * 20.0f;
         const auto uncapped = brushexec::resolve(in, wppL, 20.0f, area, 0, 0.01f, frameTangent(1.0f));
-        CHECK(uncapped.splatsUncapped > 170, "count: fixture uncapped count exceeds the test cap");
-        const auto capped = brushexec::resolve(in, wppL, 20.0f, area, 170, 0.01f, frameTangent(1.0f));
-        CHECK(capped.splats == 170, "count: capped plan emits exactly the cap");
+        CHECK(uncapped.splatsUncapped > 45, "count: fixture uncapped count exceeds the test cap");
+        CHECK(near(uncapped.layerLambda, splatcfg::kMaxLambda, 1e-6f),
+              "count: fixture lambda is area-capped (bounded-lambda)");
+        const auto capped = brushexec::resolve(in, wppL, 20.0f, area, 45, 0.01f, frameTangent(1.0f));
+        CHECK(capped.splats == 45, "count: capped plan emits exactly the cap");
         CHECK(capped.capCompensated, "count: cap compensation flagged");
         CHECK(!capped.degraded, "count: moderate cap binds without degradation");
         const double areaU = double(uncapped.visualTransverseLogicalPx) *
@@ -322,8 +330,12 @@ static void testCountAndCapCompensation() {
                              double(capped.visualTangentLogicalPx) * double(capped.splats);
         CHECK(areaC >= 0.95 * areaU, "count: cap compensation preserves total dab area");
         CHECK(capped.visualTransverseLogicalPx <=
-                  splatcfg::kCapCompMaxTransverseFrac * 20.0f + 1e-4f,
-              "count: compensated transverse visual stays inside the brush");
+                  std::min(splatcfg::kCapCompMaxTransverseFrac * 20.0f,
+                           splatcfg::kMaxVisualTransverseLogicalPx) +
+                      1e-4f,
+              "count: compensated transverse visual stays inside the brush and the absolute cap");
+        CHECK(capped.visualTangentLogicalPx <= brushexec::tangentBoundLogicalPx(20.0f) + 1e-4f,
+              "count: compensated tangent stays inside the absolute bound");
     }
     // Extreme cap: compensation hits the aspect ceiling -> degraded, still capped.
     {
@@ -357,28 +369,35 @@ static void testTangentBoundSize50() {
     std::printf("--- regression: Size-50 Solid tangent bound (no stray splats) ---\n");
     const float wppL = 0.005f;
     const float area50 = brushexec::kPi * 50.0f * 50.0f;
-    const float bound = splatcfg::kMaxTangentVisualFootprintFrac * 50.0f; // 75 logical px
+    const float bound = brushexec::tangentBoundLogicalPx(50.0f); // min(75, 24) = 24 logical px
+    CHECK(near(bound, splatcfg::kMaxTangentVisualLogicalPx, 1e-6f),
+          "bound: absolute tangent cap binds before the 1.5x footprint bound at Size 50");
     const auto solid = mkIntent(50, 13, 0.95f, 0.90f, 0.70f, 1.0f);
 
-    // Drag stamp (tangent present, cap 400 binds): semi-major <= bound.
+    // Drag stamp (tangent present): semi-major <= absolute bound, and the
+    // 400/stamp cap no longer binds at all (bounded-lambda count ~93) — cap
+    // compensation is a safety path again, not the large-Size default.
     {
         const auto plan = brushexec::resolve(solid, wppL, 50.0f, area50, 400, 0.01f, frameTangent(1.0f));
         CHECK(plan.visualTangentLogicalPx <= bound + 1e-4f,
-              "bound: Size-50 drag stamp semi-major within 1.5 brush radii");
+              "bound: Size-50 drag stamp semi-major within the absolute cap");
+        CHECK(near(plan.visualTangentLogicalPx, bound, 1e-4f),
+              "bound: Size-50 Solid drag hits the absolute tangent cap");
         CHECK(plan.visualTangentLogicalPx <= 2.0f * 50.0f,
               "bound: semi-major no longer exceeds the brush diameter");
-        CHECK(plan.splats == 400 && plan.capCompensated,
-              "bound: stamp cap still binds (count unchanged)");
+        CHECK(plan.splats < 400 && !plan.capCompensated && !plan.degraded,
+              "bound: Size-50 stamp cap does not bind (bounded lambda), not compensated/degraded");
+        CHECK(plan.splats == plan.splatsUncapped, "bound: uncapped count == emitted count at Size 50");
     }
-    // Click stamp (no tangent): compensation cannot grow an arbitrary-axis
-    // streak — the dab stays isotropic and reports degradation instead.
+    // Click stamp (no tangent): isotropic dab, no arbitrary-axis streak, and
+    // (bounded lambda) no cap shortfall to degrade at all.
     {
         const auto plan = brushexec::resolve(solid, wppL, 50.0f, area50, 400, 0.01f, frameZ());
         CHECK(near(plan.visualTangentLogicalPx, plan.visualTransverseLogicalPx, 1e-6f),
-              "bound: click dab isotropic under cap compensation");
+              "bound: click dab isotropic");
         CHECK(near(plan.elongation, 1.0f, 1e-6f), "bound: click elongation == 1");
-        CHECK(plan.splats == 400 && plan.degraded,
-              "bound: click cap shortfall flagged degraded, not streaked");
+        CHECK(plan.splats < 400 && !plan.capCompensated && !plan.degraded,
+              "bound: click stamp under the cap, not degraded");
     }
     // Points drag at Size 50: solidness 0 -> no tangent growth under caps.
     {
@@ -418,6 +437,113 @@ static void testTangentBoundSize50() {
     }
 }
 
+// Absolute bounds + bounded lambda (brush-quality plan Tasks 2-3): below the
+// knee the visual radius is exactly fill*Size (small-Size behaviour unchanged);
+// above it the soft knee bends toward the asymptote (never reaching it, Fill
+// never dead); the tangent semi-major is min(1.5*Size, absoluteCap); the
+// area-derived layer count is capped so no preset stamp at Size 50 comes near
+// the 400 cap any more (cap compensation is a safety path, not the default).
+static void testAbsoluteBoundsAndBoundedLambda() {
+    std::printf("--- absolute bounds: soft-knee transverse, absolute tangent, bounded lambda ---\n");
+    const float wppL = 0.005f;
+    auto visualTransAt = [&](int sizePx, float grain, float hardness) {
+        const auto in = mkIntent(sizePx, 10, hardness, 0.5f, grain, 1.0f);
+        const float area = brushexec::kPi * float(sizePx) * float(sizePx);
+        return brushexec::resolve(in, wppL, float(sizePx), area, 0, 0.01f, frameZ())
+            .visualTransverseLogicalPx;
+    };
+    // Below the knee: byte-identical to fill*Size at every Hardness.
+    CHECK(near(visualTransAt(8, 0.70f, 0.95f), 0.70f * 8.0f, 1e-4f),
+          "abs: Size-8 Solid visual == fill*Size (below knee, unchanged)");
+    CHECK(near(visualTransAt(20, 0.60f, 0.5f), 0.60f * 20.0f, 1e-4f),
+          "abs: at-the-knee visual == fill*Size");
+    CHECK(near(visualTransAt(50, 0.21f, 0.80f), 0.21f * 50.0f, 1e-4f),
+          "abs: Points Size-50 visual below knee (10.5px, unchanged)");
+    // Above the knee: soft cap — below the asymptote, above the knee, and
+    // still strictly increasing in Fill (never a dead hard clamp).
+    const float v50hi = visualTransAt(50, 0.70f, 0.95f);
+    const float v50mid = visualTransAt(50, 0.35f, 0.95f);
+    CHECK(near(v50hi, brushexec::softCapTransverse(35.0f), 1e-4f) &&
+              v50hi > splatcfg::kVisualTransverseKneeLogicalPx &&
+              v50hi < splatcfg::kMaxVisualTransverseLogicalPx,
+          "abs: Size-50 Fill 0.70 visual soft-capped between knee and asymptote");
+    CHECK(v50mid > 0.21f * 50.0f && v50mid < v50hi,
+          "abs: visual radius still increases with Fill above the knee");
+    CHECK(near(visualTransAt(50, 0.70f, 0.0f), v50hi, 1e-4f) &&
+              near(visualTransAt(50, 0.70f, 1.0f), v50hi, 1e-4f),
+          "abs: soft cap is hardness-independent (normalization preserved)");
+    // Tangent absolute bound: footprint fraction binds at small Size, the
+    // absolute cap at large Size.
+    {
+        const auto solid8 = mkIntent(8, 13, 0.95f, 0.90f, 0.70f, 1.0f);
+        const float a8 = brushexec::kPi * 64.0f;
+        const auto p8 = brushexec::resolve(solid8, wppL, 8.0f, a8, 0, 0.01f, frameTangent(1.0f));
+        CHECK(near(p8.visualTangentLogicalPx, 1.5f * 8.0f, 1e-4f),
+              "abs: Size-8 tangent bound is the footprint fraction (unchanged)");
+        const auto solid25 = mkIntent(25, 13, 0.95f, 0.90f, 0.70f, 1.0f);
+        const auto p25 = brushexec::resolve(solid25, wppL, 25.0f, brushexec::kPi * 625.0f, 0, 0.01f,
+                                            frameTangent(1.0f));
+        CHECK(near(p25.visualTangentLogicalPx, splatcfg::kMaxTangentVisualLogicalPx, 1e-4f),
+              "abs: Size-25 tangent bound is the absolute cap");
+    }
+    // Bounded lambda: every preset at Size 50 is area-capped at kMaxLambda,
+    // its uncapped stamp count stays well under the 400 cap, and nothing is
+    // compensated/degraded. At Size 8 the area term is below the cap for the
+    // sparse presets (lambda = lambda_area < kMaxLambda) — counts unchanged.
+    {
+        struct P { float hardness; int depth; float cov; float grain; float flow; float lambda8; };
+        const P presets[] = {
+            { 0.80f, 10, 0.50f, 0.21f, 0.50f, -1.0f }, // Points: lambda8 ~1.06 (area, uncapped)
+            { 0.30f, 10, 0.35f, 0.51f, 0.35f, -1.0f }, // Mist: lambda8 ~4.39
+            { 0.20f, 7,  0.60f, 0.67f, 0.25f, -1.0f }, // Watercolor (alpha=255 here): cov floor
+            { 0.95f, 13, 0.90f, 0.70f, 1.00f, -1.0f }, // Solid
+        };
+        const float area50 = brushexec::kPi * 2500.0f;
+        for (const P &pr : presets) {
+            const auto in50 = mkIntent(50, pr.depth, pr.hardness, pr.cov, pr.grain, pr.flow);
+            const auto p50 = brushexec::resolve(in50, wppL, 50.0f, area50, 400, 0.01f, frameTangent(1.0f));
+            CHECK(near(p50.layerLambda, splatcfg::kMaxLambda, 1e-6f),
+                  "lambda: Size-50 preset layer count is capped at kMaxLambda");
+            CHECK(p50.splatsUncapped < splatcfg::kMaxSplatsPerStamp && p50.splats == p50.splatsUncapped &&
+                      !p50.capCompensated && !p50.degraded,
+                  "lambda: Size-50 preset stamp never binds the 400 cap");
+            const auto in8 = mkIntent(8, pr.depth, pr.hardness, pr.cov, pr.grain, pr.flow);
+            const float a8 = brushexec::kPi * 64.0f;
+            const auto p8 = brushexec::resolve(in8, wppL, 8.0f, a8, 0, 0.01f, frameZ());
+            CHECK(p8.layerLambda <= splatcfg::kMaxLambda + 1e-6f,
+                  "lambda: Size-8 layer count never exceeds kMaxLambda (coverage floor excepted by max)");
+            (void)pr.lambda8;
+        }
+        // Watercolor at Size 8 with its real alpha (64/255): the area term
+        // (~13 layers) dominates the coverage floor (~10.8) and sits below
+        // kMaxLambda=16, so its Size-8 count is restored exactly (the mean
+        // alpha baseline in splat_cover_gate depends on this).
+        auto wc = mkIntent(8, 7, 0.20f, 0.60f, 0.67f, 0.25f);
+        wc.rgba = toolintent::packRGBA(255, 0, 0, 64);
+        const auto pwc = brushexec::resolve(wc, wppL, 8.0f, brushexec::kPi * 64.0f, 0, 0.01f, frameZ());
+        const float wcAreaLambda = 0.60f * splatcfg::kSplatsPerLogicalArea *
+                                   brushexec::kPi * (0.67f * 8.0f) * (0.67f * 8.0f);
+        CHECK(near(pwc.layerLambda, wcAreaLambda, 1e-4f) && wcAreaLambda < splatcfg::kMaxLambda,
+              "lambda: Watercolor Size-8 lambda == area term (~13 < kMaxLambda, restored)");
+        // The coverage floor can still exceed the cap where it asks for more
+        // (very low opacity): the bound applies to the area term only.
+        auto faint = wc;
+        faint.dabOpacity = 0.05f;
+        const auto pf = brushexec::resolve(faint, wppL, 8.0f, brushexec::kPi * 64.0f, 0, 0.01f, frameZ());
+        CHECK(pf.layerLambda > splatcfg::kMaxLambda &&
+                  near(pf.layerLambda,
+                       brushexec::coverageLambda(0.60f, (64.0f / 255.0f) * 0.05f), 1e-5f),
+              "lambda: coverage floor can exceed kMaxLambda for faint intents (unchanged)");
+    }
+    // Glue contact tolerance: half the brush width, absolute-capped so a
+    // Size-50 stroke at dpr 2 no longer tolerates contacts 100 device px away.
+    CHECK(near(splatcfg::brushTolPx(200.0f), splatcfg::kBrushTolMaxPx, 1e-6f),
+          "tol: Size-50/dpr2 tolerance capped at the absolute ceiling");
+    CHECK(near(splatcfg::brushTolPx(32.0f), 16.0f, 1e-6f) && near(splatcfg::brushTolPx(8.0f), 4.0f, 1e-6f) &&
+              near(splatcfg::brushTolPx(0.0f), 4.0f, 1e-6f),
+          "tol: small widths keep the 0.5*width rule with the 4px floor");
+}
+
 static void testSpacing() {
     std::printf("--- spacing: dab-derived, footprint-bounded ---\n");
     const float wppL = 0.005f;
@@ -433,8 +559,13 @@ static void testSpacing() {
           "spacing: increases with dab size at fixed brush");
     CHECK(near(spacingFor(8, 0.70f), splatcfg::kSpacingMaxFootprintFrac * 8.0f, 1e-4f),
           "spacing: clamped at the footprint maximum");
-    CHECK(near(spacingFor(50, 0.70f), splatcfg::kSpacingMaxFootprintFrac * 50.0f, 1e-4f),
-          "spacing: large-brush clamp scales with Size");
+    // At Size 50 the transverse radius is soft-capped (0.70*50=35 -> ~17.9px),
+    // so spacing is 2*softcap(35) inside the footprint clamp — still far above
+    // the minimum, and still increasing with Fill (the knee never goes dead).
+    CHECK(near(spacingFor(50, 0.70f), 2.0f * brushexec::softCapTransverse(35.0f), 1e-4f),
+          "spacing: Size-50 spacing follows the soft-capped transverse radius");
+    CHECK(spacingFor(50, 0.35f) < spacingFor(50, 0.70f),
+          "spacing: still increases with Fill above the knee (soft cap, not dead)");
     CHECK(spacingFor(1, 0.70f) >= 1.0f, "spacing: at least 1 logical px");
 }
 
@@ -550,6 +681,7 @@ int main() {
     testFrameAndElongation();
     testCountAndCapCompensation();
     testTangentBoundSize50();
+    testAbsoluteBoundsAndBoundedLambda();
     testSpacing();
     testEdtTangent();
     testThinFitAndSink();

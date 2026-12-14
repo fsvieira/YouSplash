@@ -261,8 +261,10 @@ int main() {
             fr.hasTangent = true;
             const float area = brushexec::kPi * 400.0f;
             const auto uncapped = brushexec::resolve(in, wppL, 20.0f, area, 0, voxelFloor, fr);
-            const auto capped = brushexec::resolve(in, wppL, 20.0f, area, 170, voxelFloor, fr);
-            CHECK(capped.splats == 170 && capped.capCompensated && !capped.degraded,
+            // Bounded-lambda uncapped count here is ~91 (was ~271 legacy), so
+            // the binding test cap is 45 (safety path at an artificial cap).
+            const auto capped = brushexec::resolve(in, wppL, 20.0f, area, 45, voxelFloor, fr);
+            CHECK(capped.splats == 45 && capped.capCompensated && !capped.degraded,
                   "exec: binding cap compensates without degradation");
             const double areaU = double(uncapped.visualTransverseLogicalPx) *
                                  double(uncapped.visualTangentLogicalPx) *

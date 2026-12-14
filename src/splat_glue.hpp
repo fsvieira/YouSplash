@@ -169,6 +169,19 @@ inline constexpr float kGlueSinkRadiusFrac = 0.5f;
 // Grid resolution (cells per bbox axis). 96 over a full-screen stroke is ~ a few
 // px per cell; the field solve is one-time (mouse-up) and cheap at this size.
 inline constexpr int kGlueFieldGrid = 96;
+// Bounded cell size for very large bboxes (brush-quality plan): a fixed 96
+// grid stretches to ~20px cells over a 2000px stroke, smearing contacts along
+// the stroke. glueFieldGridFor() raises the grid (bounded, so the per-commit
+// solve stays cheap: 160^2 cells * 200 iters * 4 IRLS worst case) to keep
+// cells near kGlueFieldMaxCellPx device px; bboxes up to ~1150px keep the
+// classic 96 grid byte-identical.
+inline constexpr int   kGlueFieldGridMax    = 160;
+inline constexpr float kGlueFieldMaxCellPx  = 12.0f; // target max device px per field cell
+inline int glueFieldGridFor(const BBox &bb) {
+    const float maxDim = float(std::max(bb.width(), bb.height()));
+    const int want = int(std::ceil(double(maxDim) / double(kGlueFieldMaxCellPx)));
+    return std::max(kGlueFieldGrid, std::min(kGlueFieldGridMax, want));
+}
 // Gauss–Seidel sweeps per IRLS reweight. 200 converges the membrane (mu small).
 inline constexpr int kGlueFieldIters = 200;
 // IRLS outer iterations: each re-solves with the Huber weights from the last
@@ -457,7 +470,15 @@ public:
                float Dcam, float sigma, float camWeight = kGlueCamWeight,
                const PriorPlane *prior = nullptr) {
         bb_ = bb;
+        // Grid resolution derives from the rasterised contact grid actually
+        // supplied (a perfect square), so glueFieldGridFor() can raise it for
+        // large bboxes; anything else falls back to the classic grid.
         R_ = kGlueFieldGrid;
+        if (!F.empty()) {
+            const int rf = int(std::lround(std::sqrt(double(F.size()))));
+            if (rf >= 2 && size_t(rf) * size_t(rf) == F.size())
+                R_ = rf;
+        }
         const size_t n = size_t(R_) * size_t(R_);
         rejected_ = 0;
         // Defensive: a mismatched grid is treated as "no contacts".

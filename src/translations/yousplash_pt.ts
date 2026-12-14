@@ -174,8 +174,8 @@
         <translation>Preenchimento</translation>
     </message>
     <message>
-        <source>Splat fill (radius = fill * size). Low = dots; high = solid stroke.</source>
-        <translation>Preenchimento do splat (raio = fill * tamanho). Baixo = pontos; alto = traço cheio.</translation>
+        <source>Splat fill (radius = fill * size, soft-capped at large sizes). Low = dots; high = solid stroke.</source>
+        <translation>Preenchimento do splat (raio = fill * tamanho, com limite suave em tamanhos grandes). Baixo = pontos; alto = traço cheio.</translation>
     </message>
     <message>
         <source>Density</source>

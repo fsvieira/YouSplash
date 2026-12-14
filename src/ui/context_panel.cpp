@@ -98,14 +98,16 @@ ContextPanel::ContextPanel(QWidget *parent)
     });
     splatLayout->addWidget(m_depthSlider);
 
-    // Fill: splat radius = fill * refHalfWidth. Slider 5..70 -> 0.05..0.70,
-    // default 10 (0.10). Replaces the old fixed kSplatRadiusFactor.
+    // Fill: splat radius = fill * refHalfWidth (soft-capped in absolute px at
+    // large Sizes by the executor — see splat_config.hpp). Slider 5..70 ->
+    // 0.05..0.70, default 10 (0.10). Replaces the old fixed kSplatRadiusFactor.
     m_fillSlider = new SliderRow(splatPage);
     m_fillSlider->setLabel(tr("Fill"));
     m_fillSlider->setRange(5, 70);
     m_fillSlider->setValue(10);
     m_fillSlider->setToolTip(tr(
-        "Splat fill (radius = fill * size). Low = dots; high = solid stroke."));
+        "Splat fill (radius = fill * size, soft-capped at large sizes). Low = dots; "
+        "high = solid stroke."));
     connect(m_fillSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit splatFillChanged(v / 100.0f); // 5..70 -> 0.05..0.70
         clearPresetSelection();
@@ -633,7 +635,9 @@ void ContextPanel::retranslateUi()
 
     // Splat slider tooltips.
     m_depthSlider->setToolTip(tr("Depth of the splat cloud (Spray thickness)."));
-    m_fillSlider->setToolTip(tr("Splat fill (radius = fill * size). Low = dots; high = solid stroke."));
+    m_fillSlider->setToolTip(tr(
+        "Splat fill (radius = fill * size, soft-capped at large sizes). Low = dots; "
+        "high = solid stroke."));
     m_densitySlider->setToolTip(tr("Splat cloud density (0 = distinct; 100 = fuse/solidify)."));
     m_flowSlider->setToolTip(tr("Ink flow per dab (opacity = alpha * flow)."));
     m_reliefSlider->setToolTip(tr("Paint relief: 0 = smooth surface (disk); high = rounded dab. Applies to new dabs only."));
