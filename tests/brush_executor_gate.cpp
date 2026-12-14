@@ -1,8 +1,8 @@
 // Brush executor gate. Standalone: no Qt, no Vulkan. Validates the Qt-free
 // execution core (src/brush_executor.hpp) behind both placement strategies:
 //   * Depth TOTAL budget invariant: jitter + V*sigma_z == total half-thickness
-//     across Size x Fill x preset tuples (floor exception documented), and
-//     sigma_z floor/cap clamps;
+//     EXACTLY across Size x Fill x preset tuples (absolute visual sigma_z
+//     floor soft-capped by the total; relative cap is split-only);
 //   * hardness normalization: visual transverse radius == Fill*Size for every
 //     Hardness (sigma differs by 1/visualRadiusFactor);
 //   * orthonormal dab frame + quat, click-isotropic fallback, tangent
@@ -92,14 +92,15 @@ static void testDepthInvariant() {
                       "depth: total identical across Size and Fill");
                 const float recon =
                     plan.jitterHalfWorld + plan.visualRadiusFactor * plan.sigmaNormalWorld;
-                const float floorZ = splatcfg::kMinSigmaZFactor * plan.sigmaTangentWorld;
-                if (recon > totalWant)
-                    CHECK(near(plan.sigmaNormalWorld, floorZ, 1e-9f),
-                          "depth: over-budget only when the sigma_z floor binds");
-                else
-                    CHECK(near(recon, totalWant, 1e-6f),
-                          "depth: jitter + V*sigma_z == total budget");
-                CHECK(plan.sigmaNormalWorld >= floorZ - 1e-9f, "depth: sigma_z anti-flicker floor");
+                // Exact at every Fill/Size (incl. Solid Size 50, where the old
+                // relative floor inflated the total to 15px at Depth 13).
+                CHECK(near(recon, totalWant, 1e-6f),
+                      "depth: jitter + V*sigma_z == total budget (Fill-independent)");
+                const float totalLogical = totalWant / wppL;
+                const float absFloorVisual =
+                    std::min(splatcfg::kMinSigmaZVisualLogicalPx, totalLogical) * wppL;
+                CHECK(plan.visualRadiusFactor * plan.sigmaNormalWorld >= absFloorVisual - 1e-9f,
+                      "depth: absolute visual sigma_z floor holds (soft-capped by total)");
                 CHECK(plan.sigmaNormalWorld <=
                           splatcfg::kMaxSigmaZFactor * plan.sigmaTransverseWorld + 1e-9f,
                       "depth: sigma_z aspect cap");
@@ -107,15 +108,39 @@ static void testDepthInvariant() {
             }
         }
     }
-    // Floor case: depth 0 with large dabs — the floor alone exceeds the
-    // (voxel-floored) budget; jitter clamps to 0 and sigma_z sits on the floor.
+    // Floor case: depth 0 (voxel-floored total = 2 logical px here) with
+    // large dabs — the absolute visual floor (1.5px) takes most of the tiny
+    // budget, jitter takes the rest, and the total is STILL exact (the old
+    // relative floor made the total depend on Fill here).
     {
         const auto in = mkIntent(8, 0, 0.95f, 0.9f, 0.70f, 1.0f);
         const auto plan = brushexec::resolve(in, wppL, 8.0f, brushexec::kPi * 64.0f, 400,
                                              voxelFloor, frameZ());
         CHECK(plan.jitterHalfWorld >= 0.0f, "depth: jitter never negative at depth 0");
-        CHECK(plan.sigmaNormalWorld >= splatcfg::kMinSigmaZFactor * plan.sigmaTangentWorld - 1e-9f,
-              "depth: floor holds at depth 0");
+        CHECK(near(plan.visualRadiusFactor * plan.sigmaNormalWorld,
+                   splatcfg::kMinSigmaZVisualLogicalPx * wppL, 1e-9f),
+              "depth: absolute visual floor holds at depth 0");
+        CHECK(near(plan.jitterHalfWorld + plan.visualRadiusFactor * plan.sigmaNormalWorld,
+                   plan.totalHalfWorld, 1e-9f),
+              "depth: total exact at depth 0");
+    }
+    // Fill-independence spot check at the old breaking point: Solid Size 50
+    // at Depth 13 must render exactly 13 logical px of total half-thickness
+    // at every Fill (previously 15px at Fill 0.70 via the relative floor).
+    {
+        float totalRef = -1.0f;
+        for (float grain : { 0.05f, 0.21f, 0.51f, 0.70f }) {
+            const auto in = mkIntent(50, 13, 0.95f, 0.90f, grain, 1.0f);
+            const auto plan = brushexec::resolve(in, wppL, 50.0f, brushexec::kPi * 2500.0f, 400,
+                                                 voxelFloor, frameTangent(1.0f));
+            const float recon =
+                plan.jitterHalfWorld + plan.visualRadiusFactor * plan.sigmaNormalWorld;
+            CHECK(near(recon, 13.0f * wppL, 1e-9f),
+                  "depth: Size-50 total == Depth at every Fill");
+            if (totalRef < 0.0f)
+                totalRef = recon;
+            CHECK(recon == totalRef, "depth: Size-50 total identical across Fill");
+        }
     }
     // Cap case: tiny dab in a deep budget — sigma_z caps at 2*sigma_transverse
     // and jitter absorbs the rest (total still exact).

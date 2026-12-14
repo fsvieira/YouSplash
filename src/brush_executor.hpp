@@ -11,8 +11,10 @@
 //
 // Invariants (asserted in tests/brush_executor_gate.cpp / tool_intent_gate):
 //   * Depth = TOTAL cloud half-thickness (centre jitter + visual z-extent)
-//     in logical px. jitterHalf + visualRadiusFactor*sigma_z == total,
-//     except when the anti-flicker sigma_z floor alone exceeds the budget.
+//     in logical px. jitterHalf + visualRadiusFactor*sigma_z == total
+//     EXACTLY, at every Fill/Size: the split is computed from the budget
+//     alone (absolute visual sigma_z floor, soft-capped by the total; the
+//     relative cap only shifts budget between jitter and sigma_z).
 //   * Fill = VISUAL in-plane dab radius as a fraction of the brush radius,
 //     after hardness normalization: sigma = fill*brushRadiusWorld /
 //     visualRadiusFactor(falloff), always (not only on overshoot), so the
@@ -310,11 +312,24 @@ inline DabPlan resolve(const toolintent::PaintIntent &intent, float worldPerLogi
     (void)footprintWorld;
 
     // ---- Depth budget split (after final in-plane sizes) -------------------
+    // Fill/Size/elongation do NOT enter here: the split is computed in visual
+    // (logical px) units from the budget alone — a fixed jitter share, an
+    // absolute anti-flicker visual floor soft-capped by the total, and the
+    // split-only relative cap (needle guard; jitter absorbs any remainder).
+    // Hence jitter + V*sigma_z == total EXACTLY at every Fill/Size — with
+    // flattened splats sigma_z is a free executor choice, and no in-plane
+    // quantity may override the Depth budget (the old relative floor
+    // 0.20*sigma_tangent let Fill/Size inflate the total beyond Depth).
     plan.totalHalfWorld = splatcfg::halfThicknessWorld(intent.depthPx, wppL, voxelFloorWorld);
-    const float sigmaZBudget = (1.0f - splatcfg::kDepthJitterFrac) * plan.totalHalfWorld / V;
-    const float floorZ = splatcfg::kMinSigmaZFactor * plan.sigmaTangentWorld;
-    const float capZ = std::max(floorZ, splatcfg::kMaxSigmaZFactor * plan.sigmaTransverseWorld);
-    plan.sigmaNormalWorld = std::max(1e-6f, std::min(std::max(sigmaZBudget, floorZ), capZ));
+    const float totalLogicalPx = wppL > 0.0f ? plan.totalHalfWorld / wppL : 0.0f;
+    float visualZLogicalPx = (1.0f - splatcfg::kDepthJitterFrac) * totalLogicalPx;
+    visualZLogicalPx =
+        std::max(visualZLogicalPx,
+                 std::min(splatcfg::kMinSigmaZVisualLogicalPx, totalLogicalPx));
+    float sigmaZWorld =
+        V > 0.0f ? std::max(1e-6f, visualZLogicalPx * wppL / V) : 1e-6f;
+    const float capZWorld = std::max(1e-6f, splatcfg::kMaxSigmaZFactor * plan.sigmaTransverseWorld);
+    plan.sigmaNormalWorld = std::min(sigmaZWorld, capZWorld);
     plan.jitterHalfWorld = std::max(0.0f, plan.totalHalfWorld - V * plan.sigmaNormalWorld);
 
     plan.scale[0] = std::max(1e-6f, plan.sigmaTangentWorld);

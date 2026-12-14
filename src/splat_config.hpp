@@ -67,10 +67,10 @@ inline constexpr float kEdgeSoftMax = 1.0f; // softness at Dureza = 0 (very soft
 // sigma_z) — in the same logical (dpr=1) pixel units as the Size slider, so
 // its range 0..100 spans twice the Size max (50) for every brush. The executor
 // (src/brush_executor.hpp) splits this one budget between jitter and sigma_z
-// (kDepthJitterFrac below, subject to the anti-flicker floor), so the same
-// depthPx means the same total thickness in every preset/mode/Size — unlike
-// the old spherical model, where the sphere extent (fill-dependent) added on
-// top of the jitter. The conversion helper (halfThicknessWorld) is shared by
+// (kDepthJitterFrac below; the split may depend on Fill, the total never
+// does), so the same depthPx means the same total thickness in every
+// preset/mode/Size — unlike the old spherical model, where the sphere
+// extent (fill-dependent) added on top of the jitter. The conversion helper (halfThicknessWorld) is shared by
 // both placement strategies; each site derives "world per logical px" from
 // its own existing refHalfWidth scaling (glue: dpr and centerDepth/camDist
 // factors; live: footprint radius already carries them), so the factors stay
@@ -95,8 +95,8 @@ inline int legacyThicknessToDepth(float thickness, int radiusPx) {
 // `voxelFloor` (2*kVoxelSize at every emission site, as before).
 // `worldPerLogicalPx` is the world size of ONE logical (dpr=1) pixel at the
 // stroke depth — size-free. This is the whole Depth budget: the executor
-// guarantees jitterHalf + visualRadiusFactor*sigma_z == this value (except
-// when the anti-flicker sigma_z floor alone exceeds it).
+// guarantees jitterHalf + visualRadiusFactor*sigma_z == this value exactly
+// (the anti-flicker sigma_z floor is absolute and soft-capped by the budget).
 inline float halfThicknessWorld(int depthPx, float worldPerLogicalPx, float voxelFloor) {
     const int d = std::max(kDepthMin, std::min(kDepthMax, depthPx));
     return std::max(voxelFloor, float(d) * std::max(0.0f, worldPerLogicalPx));
@@ -104,15 +104,24 @@ inline float halfThicknessWorld(int depthPx, float worldPerLogicalPx, float voxe
 
 // --- Brush executor (src/brush_executor.hpp) --------------------------------
 // Depth split: this fraction of the total budget goes to centre jitter; the
-// rest buys the ellipsoid z-extent (sigma_z = rest/visualRadiusFactor), then
-// the floor/cap below clamp sigma_z and jitter absorbs the remainder so the
-// total invariant holds whenever the floor permits.
+// rest buys the ellipsoid z-extent (sigma_z = rest/visualRadiusFactor). The
+// split is then clamped only by the absolute visual floor and the relative
+// cap below, and jitter always absorbs the remainder — so
+// jitter + visualRadiusFactor*sigma_z == total holds EXACTLY, at every
+// Fill/Size: Fill (and Size/elongation entering through the in-plane sigmas)
+// can no longer change the perceived thickness, only the split.
 inline constexpr float kDepthJitterFrac = 0.50f; // jitter share of the Depth budget
-// Anti-flicker ellipsoid floors/caps (orbit safety, ARCH §10): sigma_z must
-// stay a decent fraction of the longest in-plane axis (a needle-thin disc
-// flickers edge-on while orbiting) and must not become a long prolate spike
-// along the normal for tiny dabs in a deep budget.
-inline constexpr float kMinSigmaZFactor = 0.20f; // sigma_z >= x * sigma_tangent (largest in-plane)
+// Absolute anti-flicker floor for sigma_z, in VISUAL (rendered) logical px:
+// the z-extent of a dab never collapses below this (soft-capped by the total
+// budget itself, so the invariant above is never violated — at tiny depths
+// the floor simply takes the whole budget and jitter goes to 0). Deliberately
+// NOT relative to sigma_xy: the old relative floor (0.20*sigma_tangent) let
+// Fill/Size/elongation override the Depth budget (e.g. Solid Size 50 rendered
+// 15px thick at Depth 13).
+inline constexpr float kMinSigmaZVisualLogicalPx = 1.5f; // V*sigma_z >= x logical px (soft-capped by total)
+// Split-only cap (orbit safety, ARCH §10): sigma_z must not become a long
+// prolate spike along the normal for tiny dabs in a deep budget. This only
+// shifts budget from sigma_z to jitter — the total is unaffected.
 inline constexpr float kMaxSigmaZFactor = 2.0f;  // sigma_z <= x * sigma_transverse
 inline constexpr float kMaxTangentialAspect = 2.5f; // sigma_tangent / sigma_transverse cap
 inline constexpr float kMaxCapAspect = 6.0f;        // cap-compensation aspect ceiling (solidness-scaled)

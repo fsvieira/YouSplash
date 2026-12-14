@@ -223,13 +223,8 @@ int main() {
                       "exec: total half-thickness Size/Fill/preset invariant");
                 const float recon =
                     plan.jitterHalfWorld + plan.visualRadiusFactor * plan.sigmaNormalWorld;
-                const float floorZ = splatcfg::kMinSigmaZFactor * plan.sigmaTangentWorld;
-                CHECK(recon <= totalWant + 1e-6f ||
-                          near(plan.sigmaNormalWorld, floorZ, 1e-9f),
-                      "exec: budget split exact unless the sigma_z floor binds");
-                CHECK(recon >= totalWant - 1e-6f ||
-                          plan.jitterHalfWorld == 0.0f,
-                      "exec: jitter fills the remainder of the budget");
+                CHECK(near(recon, totalWant, 1e-6f),
+                      "exec: budget split exact at every Fill/Size (sigma_z floor is absolute + soft-capped)");
             }
         }
         // Hardness-normalized visual radius across the full Hardness range.
