@@ -23,11 +23,10 @@ static int g_fail = 0;
 static SplatSeed mk(float x, float y, float z, float r) {
     SplatSeed s;
     s.pos[0] = x; s.pos[1] = y; s.pos[2] = z;
-    s.radius = r;
+    s.scale[0] = s.scale[1] = s.scale[2] = r;
     s.quat[0] = 0.0f; s.quat[1] = 0.0f; s.quat[2] = 0.0f; s.quat[3] = 1.0f;
     s.rgb[0] = 1.0f; s.rgb[1] = 1.0f; s.rgb[2] = 1.0f;
     s.opacity = 1.0f;
-    s.flat = splatcfg::kFlat;
     return s;
 }
 

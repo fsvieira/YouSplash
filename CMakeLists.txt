@@ -237,6 +237,13 @@ target_include_directories(splat_cover_gate PRIVATE src)
 add_executable(tool_intent_gate tests/tool_intent_gate.cpp)
 target_include_directories(tool_intent_gate PRIVATE src)
 
+# Brush executor gate: the Qt-free execution core (src/brush_executor.hpp) —
+# total Depth budget invariant, hardness-normalized visual radius, dab frame
+# orthonormality + elongation policy, Density count + cap compensation,
+# dab-derived spacing, EDT tangents, thin fit and glue sink fractions.
+add_executable(brush_executor_gate tests/brush_executor_gate.cpp)
+target_include_directories(brush_executor_gate PRIVATE src)
+
 # Splat normal gate: the Qt-free normal helpers for splat forward shading — the
 # free-spray hemisphere normal (unit, deterministic, in the view hemisphere), the
 # cola sheet-gradient normal, the combineSplats merged normal, quatFromZTo

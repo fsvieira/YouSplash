@@ -30,11 +30,10 @@ static int g_fail = 0;
 static SplatSeed mk(float x, float y, float z, float r, float op) {
     SplatSeed s;
     s.pos[0] = x; s.pos[1] = y; s.pos[2] = z;
-    s.radius = r;
+    s.scale[0] = s.scale[1] = s.scale[2] = r;
     s.quat[0] = 0.0f; s.quat[1] = 0.0f; s.quat[2] = 0.0f; s.quat[3] = 1.0f;
     s.rgb[0] = 1.0f; s.rgb[1] = 0.5f; s.rgb[2] = 0.25f;
     s.opacity = op;
-    s.flat = splatcfg::kFlat;
     s.relief = 0.61f; // distinctive non-zero: seed->splat passthrough must preserve it
     return s;
 }

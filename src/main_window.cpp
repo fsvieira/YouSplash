@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "brush_executor.hpp"
 #include "debug_log.hpp"
 #include "mask.hpp"
 #include "math.hpp"
@@ -1235,9 +1236,11 @@ bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float
             sd.pos[0] = fc.pos[0];
             sd.pos[1] = fc.pos[1];
             sd.pos[2] = fc.pos[2];
-            sd.radius = srcSplat.scale[0];
-            sd.flat = srcSplat.scale[0] > 1e-6f ? srcSplat.scale[2] / srcSplat.scale[0]
-                                                 : splatcfg::kFlat;
+            // Anisotropic copy verbatim: the source may be an elongated ellipsoid
+            // dab; the old radius+flat reconstruction lost its transverse axis.
+            sd.scale[0] = srcSplat.scale[0];
+            sd.scale[1] = srcSplat.scale[1];
+            sd.scale[2] = srcSplat.scale[2];
             for (int k = 0; k < 4; ++k) sd.quat[k] = srcSplat.quat[k];
             for (int k = 0; k < 3; ++k) sd.rgb[k] = srcSplat.rgb[k];
             sd.opacity = srcSplat.opacity;
@@ -2798,16 +2801,17 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // widthPx path did (widthPx was 2*size*dpr), so dpr and the
     // centerDepth/camDist factors are not double-counted.
     const toolintent::PaintIntent &intent = s.paint;
-    const float intentAlphaF = float((intent.rgba >> 24) & 0xFFu) / 255.0f;
     const float dprDev = m_window ? float(m_window->devicePixelRatio()) : 1.0f;
     const float widthPxDev = 2.0f * float(intent.sizePx) * dprDev;
     const float refHalfWidth = 0.5f * widthPxDev * (centerDepth / camDist) * wpp;
-    // Depth (0..100 logical px, Size-independent): one helper shared by all
-    // three emitters; world per logical px = refHalfWidth / logical Size.
+    // Depth (0..100 logical px, Size-independent) is the TOTAL half-thickness
+    // budget; the brush executor resolves it (jitter + z-extent) below once
+    // the region area is known. World per logical px = refHalfWidth / Size.
     const float wppLogical =
         intent.sizePx > 0 ? refHalfWidth / float(intent.sizePx) : 0.0f;
-    const float halfThick = splatcfg::halfThicknessWorld(intent.depthPx, wppLogical,
-                                                         2.0f * sdfcfg::kVoxelSize);
+    // Canvas device px per logical px at the stroke plane (the preview stamp
+    // radius is sizePx * this); converts mask-px areas/inradii to logical px.
+    const float devicePerLogical = dprDev * (centerDepth / camDist);
 
     // View normal (model space) and the shared projection frame.
     const QVector3D viewN = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
@@ -3005,76 +3009,55 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     const float fieldMs =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - fieldT0).count();
 
-    // --- N (area-driven, capped per stroke) -----------------------------------
-    const float dens = std::max(0.0f, std::min(1.0f, intent.coverage)); // Densidade intent
+    // --- Executor plan (ONE core shared with live stamps) ----------------------
+    // Contacts/field/bbox above keep the ORIGINAL edt; the executor derives
+    // N (per-area + coverage floor, footprint-scaled cap with area-preserving
+    // cap compensation), the hardness-normalized dab sigmas and the Depth
+    // budget split (jitter + V*sigma_z == total) from the frozen intent.
+    // Hardness normalization is the Solid fix at the root: the old spherical
+    // visual radius (2.86 * 0.60 = 1.72 brush radii for Solid) overshot the
+    // stroke inradius on every thin stroke, forcing the shrink+medial-ribbon
+    // fallback whose shrunken dabs left intermittent gaps. Now the visual
+    // transverse radius is fill*brushRadius (<= 0.70x) and fits outright.
     int areaPx = 0;
     for (float v : edt)
         if (v <= 0.0f)
             ++areaPx;
-    const float areaWorld = float(areaPx) * wpp * wpp;
-    int N = int(std::lround(dens * splatcfg::kSplatsPerArea * areaWorld));
-    // Cap the density to SplatPaint's: kMaxSplatsPerStamp per brush footprint
-    // (π*refHalfWidth²). The per-stroke cap alone (kMaxSplatsPerStroke) lets a
-    // short/dense stroke pack far more splats per area than SplatPaint, fusing
-    // the cloud into a solid; this keeps the airy "aguarela" look consistent.
     const float kPi = 3.14159265358979323846f;
-    const float footprint = std::max(1e-9f, kPi * refHalfWidth * refHalfWidth);
-    int nCap = int(std::lround(splatcfg::kMaxSplatsPerStamp * areaWorld / footprint));
+    const float regionAreaLogical =
+        devicePerLogical > 0.0f ? float(areaPx) / (devicePerLogical * devicePerLogical) : 0.0f;
+    const float footprintAreaLogical =
+        intent.sizePx > 0 ? kPi * float(intent.sizePx) * float(intent.sizePx) : 0.0f;
+    int nCap = footprintAreaLogical > 0.0f
+                   ? int(std::lround(float(splatcfg::kMaxSplatsPerStamp) * regionAreaLogical /
+                                     footprintAreaLogical))
+                   : splatcfg::kMaxSplatsPerStroke;
     nCap = std::max(splatcfg::kMinSplatsPerStamp, nCap);
-    N = std::max(splatcfg::kMinSplatsPerStamp,
-                 std::min({N, nCap, splatcfg::kMaxSplatsPerStroke}));
-
-    // --- Splat look (same as the free splat brush) ----------------------------
-    // r = fill * refHalfWidth (Preenchimento), with a ~1.5px minimum so tiny
-    // brushes do not collapse to a few sub-pixel points.
-    const float fill = std::max(splatcfg::kFillMin, std::min(splatcfg::kFillMax, intent.grain));
-    const float r = std::max(1.5f * wpp, fill * refHalfWidth);
-    const float flat = splatcfg::kFlat;
+    const int capGlue = std::min(nCap, splatcfg::kMaxSplatsPerStroke);
+    brushexec::Frame baseFrame;
+    baseFrame.normal[0] = float(nView.x());
+    baseFrame.normal[1] = float(nView.y());
+    baseFrame.normal[2] = float(nView.z());
+    baseFrame.hasTangent = false; // per-sample tangents are applied in the loop below
+    brushexec::DabPlan basePlan = brushexec::resolve(
+        intent, wppLogical, float(intent.sizePx), regionAreaLogical, capGlue,
+        2.0f * sdfcfg::kVoxelSize, baseFrame);
+    const int N = basePlan.splats;
     const float cr = float((intent.rgba >> 16) & 0xFFu) / 255.0f;
     const float cg = float((intent.rgba >> 8) & 0xFFu) / 255.0f;
     const float cb = float(intent.rgba & 0xFFu) / 255.0f;
-    // Opacity: Alfa is the global cap; Fluxo is the per-dab opacity.
-    const float flow = std::max(0.0f, std::min(1.0f, intent.dabOpacity)); // Fluxo intent
-    const float opacity = std::max(0.0f, std::min(1.0f, intentAlphaF * flow));
-    // Dureza -> edge softness (0 = soft, 1 = crisp), baked per splat.
-    const float falloff =
-        splatcfg::kEdgeSoftMin +
-        (splatcfg::kEdgeSoftMax - splatcfg::kEdgeSoftMin) *
-            (1.0f - std::max(0.0f, std::min(1.0f, intent.hardness)));
 
-    // --- WYSIWYG footprint compensation (execution only) ----------------------
-    // The rendered disk is ~visualRadiusFactor(falloff) times the splat scale
-    // (3-sigma quad, half-max contour), so sampling centres anywhere inside
-    // the mask overshoots the preview by up to ~1.7 brush radii (Solid). The
-    // previewed mask IS the intent: contacts/field/bbox/area/N/oracle above
-    // keep the ORIGINAL edt, only centre placement changes — sample with the
-    // EDT shifted by the visual radius (centres at least one visual radius
-    // inside), shrinking the splat scale when the stroke is thinner than the
-    // visual disk (thin fallback: centres on the medial band, smaller dabs).
+    // --- WYSIWYG centre erosion (execution only) --------------------------------
+    // Centres sample at least one transverse visual radius inside the mask
+    // (EDT shifted by the shift); the executor's thin-fit shrinks the plan
+    // only when the visual radius exceeds the region inradius. Contacts,
+    // field, bbox, area, N and the oracle slab keep the ORIGINAL edt.
     float inradiusPx = 0.0f;
     for (float v : edt)
         if (v <= 0.0f)
             inradiusPx = std::max(inradiusPx, -v);
-    const float rPxNom = wpp > 0.0f ? r / wpp : 0.0f;
-    const bool compOk = wpp > 0.0f && inradiusPx > 0.0f && rPxNom > 0.0f;
-    const splatcfg::FootprintComp compG =
-        compOk ? splatcfg::compensateFootprint(inradiusPx, rPxNom, falloff)
-               : splatcfg::FootprintComp{};
-    float shiftPx = compOk ? std::max(0.0f, inradiusPx - compG.sampleRadiusPx) : 0.0f;
-    float rEff = compOk ? compG.effectiveSplatRadiusPx * wpp : r;
-    const bool thinFallback = compOk && compG.sampleRadiusPx <= 0.0f &&
-                              splatcfg::visualRadiusFactor(falloff) * rPxNom > inradiusPx;
-    if (thinFallback) {
-        // Sample a medial RIBBON, not the exact medial line: shift==inradius
-        // accepts only pixels attaining the raster EDT maximum (sparse
-        // clusters along a drag -> intermittent gaps, Solid only since
-        // 2.86*0.60 > 1). Shrinking the scale by the same fraction keeps
-        // visual radius == shift, so the footprint still fits with no
-        // overshoot, and ribbon centres cover the full width.
-        shiftPx *= splatcfg::kMedialBandFrac;
-        rEff *= splatcfg::kMedialBandFrac;
-    }
-    // Sampling EDT (shifted copy when eroding; otherwise the original).
+    const float inradiusLogical = devicePerLogical > 0.0f ? inradiusPx / devicePerLogical : 0.0f;
+    float shiftPx = brushexec::fitTransverseToInradius(basePlan, inradiusLogical) * devicePerLogical;
     std::vector<float> edtShift;
     const float *edtSample = edt.data();
     auto buildShifted = [&]() {
@@ -3093,47 +3076,47 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     }
 
     // --- Rejection sampling inside the (eroded) region (deterministic) -------
-    // N still derives from the ORIGINAL mask area (above); the attempt budget
-    // scales by original/eroded area so erosion does not starve the count.
+    // The attempt budget derives from the ACTUAL acceptance probability
+    // (erodedArea/bboxArea) with a 20x safety factor, so erosion can no
+    // longer starve the count the way the old ratio-capped budget could.
     const int nonce = (int(float(bb.x0) * 73.0f) * 131 + int(float(bb.y0) * 19.0f) * 17 + 7) ^
                        int(seed);
     std::vector<splatglue::Pt2> pts;
     pts.reserve(size_t(N));
+    auto attemptBudget = [&](int erodedPx) -> int {
+        return brushexec::samplingAttempts(N, erodedPx,
+                                           double(bb.width()) * double(bb.height()));
+    };
     {
-        int erodedPx = 0;
-        if (edtSample == edt.data()) {
-            erodedPx = areaPx;
-        } else {
+        int erodedPx = areaPx;
+        if (edtSample != edt.data()) {
+            erodedPx = 0;
             for (float v : edtShift)
                 if (v <= 0.0f)
                     ++erodedPx;
         }
-        const float areaRatio =
-            erodedPx > 0 ? std::max(1.0f, std::min(50.0f, float(areaPx) / float(erodedPx))) : 50.0f;
-        const int maxAttempts =
-            std::max(1000, int(std::lround(50.0f * float(N) * areaRatio)));
-        splatglue::sampleRegion(edtSample, rw, rh, bb, N, nonce, maxAttempts, pts, seed);
+        splatglue::sampleRegion(edtSample, rw, rh, bb, N, nonce, attemptBudget(erodedPx), pts, seed);
     }
-    // Starved band safeguard: widen the band (halve the shift AND the scale,
-    // so visual radius stays == shift at any width) and resample with the
-    // same area-scaled attempt budget as the main sampling.
-    for (int retry = 0; retry < 3 && shiftPx > 0.0f &&
-                        int(pts.size()) < std::max(splatcfg::kMinSplatsPerStamp, N / 2);
-         ++retry) {
+    // Plan-driven widening on ANY shortfall (the old retry only fired below
+    // N/2, silently emitting 50-100% partial strokes): halve the shift AND
+    // the in-plane dab size together (visual stays == shift, budget intact)
+    // and resample. A remaining shortfall is logged as degraded below.
+    for (int retry = 0; retry < 3 && shiftPx > 0.0f && int(pts.size()) < N; ++retry) {
         shiftPx *= 0.5f;
-        rEff *= 0.5f;
+        brushexec::scaleInPlane(basePlan, 0.5f);
         pts.clear();
         const int erodedPx = buildShifted();
         edtSample = edtShift.data();
-        const float areaRatio =
-            erodedPx > 0 ? std::max(1.0f, std::min(50.0f, float(areaPx) / float(erodedPx))) : 50.0f;
-        const int maxAttempts =
-            std::max(1000, int(std::lround(50.0f * float(N) * areaRatio)));
-        splatglue::sampleRegion(edtSample, rw, rh, bb, N, nonce + 1 + retry, maxAttempts, pts,
-                                seed);
+        splatglue::sampleRegion(edtSample, rw, rh, bb, N, nonce + 1 + retry,
+                                attemptBudget(erodedPx), pts, seed);
     }
-    if (pts.empty())
+    const bool sampleDegraded = int(pts.size()) < N;
+    if (pts.empty()) {
+        YS_LOG("glue/commit",
+               "samples=0 requested=%d uncapped=%d areaPx=%d degraded=1 capComp=%d", N,
+               basePlan.splatsUncapped, areaPx, int(basePlan.capCompensated));
         return false;
+    }
 
     // The splat orientation (local +Z = the dome axis) is derived PER SPLAT from
     // the final surface normal below (SDF gradient where the splat lands on the
@@ -3167,7 +3150,11 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // Stamp this stroke's footprint slab into the (non-rendered) SDF oracle so the
     // per-splat oracle below reads the real box surface instead of the PCA/view
     // fallback. `vf`/`n`/`priorD` are this stroke's projection frame and snap plane.
-    m_layers.activeOracle().stampRegion(edt.data(), rw, rh, vf, n, priorD, halfThick, 0xFFFFFFFFu, 1.0f);
+    // The slab half-thickness is the executor's TOTAL Depth budget, so it covers
+    // the ellipsoid z-extent as well as the centre jitter (lockstep with the
+    // budget split — a stale slab would silently degrade normals/AO).
+    m_layers.activeOracle().stampRegion(edt.data(), rw, rh, vf, n, priorD, basePlan.totalHalfWorld,
+                                        0xFFFFFFFFu, 1.0f);
 
     std::vector<SplatSeed> seeds;
     seeds.reserve(pts.size());
@@ -3225,27 +3212,23 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         sdf::Vec P;
         if (!maskPointOnPlane(vf, modelInvArr, n, sh, sx, sy, P))
             continue;
-        // Espessura -> jitter along the camera ray (rd), so the pixel does not
-        // move on screen; only its depth varies. Over existing mass (hasFront) the
-        // backward sink cap and the forward allowance are both driven by Diluição:
-        //   0   -> original: symmetric jitter, splats protrude toward the camera
-        //          (the mass grows toward the viewer, as before).
-        //   max -> backward-only: the splat never protrudes in front of the front,
-        //          so repeated strokes densify in place instead of growing.
-        //   in between -> the forward half is progressively clamped, so the mass
-        //          still rises toward the camera but more slowly.
-        // Over the void (no front) the symmetric jitter builds the initial volume.
+        // Depth budget -> jitter along the camera ray (rd), so the pixel does
+        // not move on screen; only its depth varies. The jitter half-extent is
+        // the executor's share of the TOTAL budget (the rest is sigma_z).
+        // Over existing mass (hasFront) the backward sink cap and the forward
+        // allowance are both Depth-budget fractions driven by Diluição
+        // (executor: glueSinkWorld/glueForwardWorld — never dab-radius units,
+        // so Fill cannot truncate the Depth budget over mass):
+        //   0   -> shallow sink, full forward jitter (mass piles up on top).
+        //   max -> full-budget sink, no forward protrusion (densifies in place).
+        // Over the void (no front) the symmetric jitter builds the volume.
         float wz = (splatglue::hash01(nonce + int(i) * 131 + 3, int(i) * 57 + 7) - 0.5f) *
-                   2.0f * halfThick;
+                   2.0f * basePlan.jitterHalfWorld;
         const float rayDotN = QVector3D::dotProduct(rd, nView);
         if (hasFront) {
-            const float sinkFrac = splatglue::kGlueSinkRadiusFrac +
-                                   intent.dilution *
-                                       (splatcfg::kDilutionSinkMax - splatglue::kGlueSinkRadiusFrac);
-            const float cap = sinkFrac * rEff / std::max(std::fabs(rayDotN), 1e-6f);
-            // Forward (toward camera, negative wz) allowance shrinks to 0 at max
-            // dilution; at 0 it is the full -halfThick (original behaviour).
-            const float fwdLimit = -halfThick * (1.0f - intent.dilution);
+            const float sinkWorld = brushexec::glueSinkWorld(intent.dilution, basePlan.totalHalfWorld);
+            const float cap = sinkWorld / std::max(std::fabs(rayDotN), 1e-6f);
+            const float fwdLimit = -brushexec::glueForwardWorld(intent.dilution, basePlan.jitterHalfWorld);
             wz = std::min(std::max(wz, fwdLimit), cap);
         }
         const QVector3D pos = QVector3D(P.x, P.y, P.z) + rd * wz;
@@ -3254,14 +3237,9 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         sd.pos[0] = pos.x();
         sd.pos[1] = pos.y();
         sd.pos[2] = pos.z();
-        sd.radius = rEff; // WYSIWYG-compensated scale (thin strokes shrink)
         sd.rgb[0] = cr;
         sd.rgb[1] = cg;
         sd.rgb[2] = cb;
-        sd.opacity = opacity;
-        sd.flat = flat;
-        sd.falloff = falloff;
-        sd.relief = intent.relief;
         // Surface normal + AO: the PCA/view fallback, overridden by the SDF oracle
         // wherever there is mass near the splat (gradient normal + SDF AO).
         float finalN[3] = { outN[0], outN[1], outN[2] };
@@ -3277,8 +3255,38 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         sd.normal[1] = finalN[1];
         sd.normal[2] = finalN[2];
         sd.ao = finalAO;
-        // Orient the splat's local +Z (dome axis) to the surface normal.
-        quatFromZTo(finalN, sd.quat);
+        // Per-dab executor plan: this sample's EDT structure-tensor tangent
+        // (screen -> model), coherence-gated tangential elongation for
+        // Solid-like intents, and the full frame basis (X=tangent,
+        // Y=transverse, Z=final normal) as scale+quat. Degenerate tangent
+        // (blob/joint/click) leaves an isotropic dab.
+        brushexec::DabPlan dab = basePlan;
+        {
+            float tang2[2] = { 0.0f, 0.0f };
+            float tangStrength = 0.0f;
+            const int tangWin = std::max(4, std::min(20, int(std::lround(0.5f * widthPxDev))));
+            const bool hasTang = brushexec::edtScreenTangent(edt.data(), rw, rh, sx, sy, tangWin,
+                                                             tang2, tangStrength);
+            float tangModel[3] = { 0.0f, 0.0f, 0.0f };
+            if (hasTang) {
+                const QVector3D tw = modelInv.mapVector(QVector3D(tang2[0], -tang2[1], 0.0f));
+                tangModel[0] = tw.x();
+                tangModel[1] = tw.y();
+                tangModel[2] = tw.z();
+            }
+            brushexec::applyTangentialElongation(dab, hasTang, tangStrength);
+            brushexec::reframe(dab, finalN, tangModel, hasTang, tangStrength);
+        }
+        sd.scale[0] = dab.scale[0];
+        sd.scale[1] = dab.scale[1];
+        sd.scale[2] = dab.scale[2];
+        sd.quat[0] = dab.quat[0];
+        sd.quat[1] = dab.quat[1];
+        sd.quat[2] = dab.quat[2];
+        sd.quat[3] = dab.quat[3];
+        sd.opacity = dab.opacity;
+        sd.falloff = dab.falloff;
+        sd.relief = dab.relief;
         seeds.push_back(sd);
     }
     // --- Debug logging (opt-in; one block per commit, never per mouse-move) ---
@@ -3310,9 +3318,14 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         YS_LOG("glue/break", "rejected=%d/%zu thr=%.5f pos%s", field.rejected(), projSplats.size(),
                 thr, shown ? pos : "");
     }
+    // requested (N, after caps) vs uncapped vs sampled: a sampled < N gap is a
+    // degraded (starved) commit and is never silent — see sampleDegraded.
     YS_LOG("glue/commit",
-            "samples=%zu areaPx=%d contacts=%zu N=%d Dcam=%.5f brushTolPx=%.1f ms=%.1f", pts.size(),
-            areaPx, projSplats.size(), N, priorD, brushTolPx, fieldMs);
+            "samples=%zu requested=%d uncapped=%d areaPx=%d contacts=%zu N=%d Dcam=%.5f "
+            "brushTolPx=%.1f ms=%.1f degraded=%d capComp=%d capDegraded=%d",
+            pts.size(), N, basePlan.splatsUncapped, areaPx, projSplats.size(), N, priorD,
+            brushTolPx, fieldMs, int(sampleDegraded), int(basePlan.capCompensated),
+            int(basePlan.degraded));
     // glue/dump: the whole field as CSV (x,y,F,D) for offline inspection.
     if (dbg::enabled("glue/dump")) {
         const char *csvFile = std::getenv("YOUSPLASH_GLUE_DUMP");
@@ -3344,7 +3357,9 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     const auto stampT0 = std::chrono::steady_clock::now();
     // Emit into the active layer; the visible emission appends to the composite
     // tail (SplatLayers clamps to the global remaining capacity).
-    m_layers.emitSeedsActive(seeds.data(), int(seeds.size()));
+    const int emittedActive = m_layers.emitSeedsActive(seeds.data(), int(seeds.size()));
+    YS_LOG("glue/commit", "emitted=%d droppedByCap=%d requested=%d sampled=%zu", emittedActive,
+           int(seeds.size()) - emittedActive, N, pts.size());
     m_dbg.stampMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - stampT0).count();
 
     // Stroke done: drop the pre-stroke base and the deferred flag (the base must
@@ -3361,78 +3376,73 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
 void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh,
                                    float centerDepth, const QSize &sz, float camDist,
                                    const QPointF &centerPx, const toolintent::PaintIntent &intent,
-                                   uint32_t seed)
+                                   uint32_t seed, const float screenTangent[2], float tangentStrength)
 {
     if (rw <= 0 || rh <= 0 || edt.empty())
         return;
 
-    // Splats mirror the Draw Spray sizing model: the synthetic footprint radius
-    // (device px) -> refHalfWidth (world, Tamanho), Espessura -> cloud depth
-    // (halfThick) and splat flatness, Densidade -> splat count. The cloud is
-    // emitted on the camera plane through the mouse (centerPx).
+    // Live placement over the shared brush executor: the footprint radius
+    // (device px) -> refHalfWidth (world), and the executor turns the frozen
+    // intent into N, hardness-normalized ellipsoid sigmas, the total Depth
+    // budget split (jitter + z-extent) and the dab-derived stamp spacing.
+    // Centres go on the camera plane through the mouse (centerPx).
     const float wpp = worldPerPx(centerDepth, sz.height());
     const float refHalfWidth = 0.5f * float(rw - 1) * wpp;
-    // Espessura -> depth: the seeds spread through +/-halfThick along the view
-    // normal, so a thicker brush gives a cloud distributed in depth (visible as
-    // separated points when orbiting), not a flat film. Depth is absolute
-    // (0..100 logical px, Size-independent): the footprint radius already
-    // carries dpr*(centerDepth/camDist), so world-per-logical-px is
-    // wpp*dpr*(centerDepth/camDist) — the same derivation as the glue commit
+    // Depth is absolute (0..100 logical px, Size-independent): the footprint
+    // radius already carries dpr*(centerDepth/camDist), so world-per-logical-px
+    // is wpp*dpr*(centerDepth/camDist) — the same derivation as the glue commit
     // (refHalfWidth / logical Size), no Size factor.
     const float dprDev = m_window ? float(m_window->devicePixelRatio()) : 1.0f;
     const float wppLogical = wpp * dprDev * (centerDepth / camDist);
-    const float halfThick = splatcfg::halfThicknessWorld(intent.depthPx, wppLogical,
-                                                         2.0f * sdfcfg::kVoxelSize);
 
     const QMatrix4x4 modelInv = m_window->modelMatrix().inverted();
     const QVector3D viewN = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
     const QVector3D n = viewN.lengthSquared() > 1e-8f ? viewN.normalized() : QVector3D(0, 0, 1);
-    // The per-splat orientation (local +Z = dome axis) is derived from the final
-    // surface normal in the loop below (SDF gradient or the view-normal fallback).
 
-    // --- Splat cloud model (SplatPaint) -------------------------------------
-    // N points placed uniformly at random (by area) inside the brush disk; N is
-    // driven by Densidade as a fraction of the disk area (so the look is
-    // zoom-consistent). Profundidade -> random depth (model +Z) through
-    // +/-halfThick; Preenchimento -> per-splat radius; Fluxo -> per-dab opacity;
-    // Dureza -> edge softness.
-    const float dens = std::max(0.0f, std::min(1.0f, intent.coverage)); // Densidade intent
-    const float radPx = 0.5f * float(rw - 1); // footprint radius (px)
+    // Executor frame: fallback normal = view normal; tangent = smoothed
+    // stamp-to-stamp screen direction mapped to model space
+    // (screen Y-down -> world up is -Y, same as the stamp offsets below).
+    float tangModel[3] = { 0.0f, 0.0f, 0.0f };
+    const bool hasTang = screenTangent && tangentStrength > 0.0f &&
+                         (screenTangent[0] != 0.0f || screenTangent[1] != 0.0f);
+    if (hasTang) {
+        const QVector3D tw =
+            modelInv.mapVector(QVector3D(screenTangent[0], -screenTangent[1], 0.0f));
+        tangModel[0] = tw.x();
+        tangModel[1] = tw.y();
+        tangModel[2] = tw.z();
+    }
+    brushexec::Frame frame;
+    frame.normal[0] = float(n.x());
+    frame.normal[1] = float(n.y());
+    frame.normal[2] = float(n.z());
+    frame.tangent[0] = tangModel[0];
+    frame.tangent[1] = tangModel[1];
+    frame.tangent[2] = tangModel[2];
+    frame.hasTangent = hasTang;
+    frame.tangentStrength = tangentStrength;
+
+    const float radPx = 0.5f * float(rw - 1); // footprint radius (device px)
     const float kPi = 3.14159265358979323846f;
-
-    // Density -> N (2D): a fraction of the disk area, clamped to [min,max].
-    const float areaMundo = kPi * refHalfWidth * refHalfWidth;
-    int N = int(std::lround(dens * splatcfg::kSplatsPerArea * areaMundo));
-    N = std::max(splatcfg::kMinSplatsPerStamp,
-                 std::min(splatcfg::kMaxSplatsPerStamp, N));
-
-    // Splat radius (world) = fill * brush radius (Preenchimento), with a ~1.5px
-    // minimum so tiny brushes do not collapse to a few sub-pixel points.
-    const float fill = std::max(splatcfg::kFillMin, std::min(splatcfg::kFillMax, intent.grain));
-    const float r = std::max(1.5f * wpp, fill * refHalfWidth);
-    const float flat = splatcfg::kFlat;
+    const float footprintLogical = intent.sizePx > 0 ? float(intent.sizePx) : radPx;
+    const float regionAreaLogical = kPi * footprintLogical * footprintLogical;
+    brushexec::DabPlan basePlan = brushexec::resolve(
+        intent, wppLogical, footprintLogical, regionAreaLogical, splatcfg::kMaxSplatsPerStamp,
+        2.0f * sdfcfg::kVoxelSize, frame);
+    // Stamp fit: a stamp smaller than the transverse visual disk shrinks only
+    // the transverse sigma (one click = one intent-sized disk).
+    brushexec::fitTransverseToFootprint(basePlan, footprintLogical);
+    const int N = basePlan.splats;
     const float cr = float((intent.rgba >> 16) & 0xFFu) / 255.0f;
     const float cg = float((intent.rgba >> 8) & 0xFFu) / 255.0f;
     const float cb = float(intent.rgba & 0xFFu) / 255.0f;
-    const float intentAlphaF = float((intent.rgba >> 24) & 0xFFu) / 255.0f;
-    // Opacity: Alfa is the global cap; Fluxo is the per-dab opacity.
-    const float flow = std::max(0.0f, std::min(1.0f, intent.dabOpacity)); // Fluxo intent
-    const float opacity = std::max(0.0f, std::min(1.0f, intentAlphaF * flow));
-    // Dureza -> edge softness (0 = soft, 1 = crisp), baked per splat.
-    const float falloff =
-        splatcfg::kEdgeSoftMin +
-        (splatcfg::kEdgeSoftMax - splatcfg::kEdgeSoftMin) *
-            (1.0f - std::max(0.0f, std::min(1.0f, intent.hardness)));
 
-    // WYSIWYG compensation: centres sample within radPx - visualRadius (the
-    // rendered disk is ~visualRadiusFactor x the scale); a stamp smaller
-    // than the visual disk shrinks the scale so one click = one intent-sized
-    // disk. N and the oracle footprint stay based on the original disk.
-    const bool compOk = wpp > 0.0f && radPx > 0.0f;
-    const splatcfg::FootprintComp compL =
-        compOk ? splatcfg::compensateFootprint(radPx, r / wpp, falloff) : splatcfg::FootprintComp{};
-    const float sampleRadPx = compOk ? compL.sampleRadiusPx : radPx;
-    const float rEff = compOk ? compL.effectiveSplatRadiusPx * wpp : r;
+    // WYSIWYG centre sampling: centres within radPx - transverseVisual
+    // (device px), so the rendered ellipses reconstruct the footprint disk.
+    const float devicePerLogical =
+        footprintLogical > 0.0f ? radPx / footprintLogical : 0.0f;
+    const float visualTransDevicePx = basePlan.visualTransverseLogicalPx * devicePerLogical;
+    const float sampleRadPx = std::max(0.0f, radPx - visualTransDevicePx);
 
     // Per-stamp nonce from the click position, XOR the advancing seed so repeated
     // passes over the same pixels reshuffle (fill in) instead of coinciding.
@@ -3440,14 +3450,15 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
                       int(seed);
 
     // Camera-base unprojection: footprint centre P0 on the camera plane; +X is
-    // screen-right, +Y is screen-up (camera fixed). `wz` is the model +Z depth.
+    // screen-right, +Y is screen-up (camera fixed).
     const QVector3D P0 = screenToWorld(centerPx, centerDepth, sz, camDist);
 
     // (2) Cheap AO from the existing local density (spray over mass darkens; open
     // air stays bright). One gather per stamp, applied to all its splats.
     const QVector3D P0m = modelInv.map(P0);
     const float aoq[3] = { float(P0m.x()), float(P0m.y()), float(P0m.z()) };
-    const float aoR = std::max(2.0f * refHalfWidth, 4.0f * r) * splatcfg::kAoRadiusScale;
+    const float aoR = std::max(2.0f * refHalfWidth, 4.0f * basePlan.sigmaTransverseWorld) *
+                      splatcfg::kAoRadiusScale;
     const std::vector<Splat> aoNear = m_layers.activeVolume().gatherInRadius(aoq, aoR);
     const float aoT = float(aoNear.size()) / splatcfg::kAoRefCount;
     float ao = std::max(splatcfg::kAoMin, 1.0f / (1.0f + aoT));
@@ -3456,6 +3467,8 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
     // Stamp this cloud's footprint slab into the (non-rendered) SDF oracle so a
     // splat landing on the piece gets the real surface normal (spray in air stays
     // on the view-normal fallback). Plane = camera plane through the cursor.
+    // Slab half-thickness = the executor's TOTAL Depth budget (covers the
+    // ellipsoid z-extent + jitter, in lockstep with the budget split).
     {
         ViewFrame vf;
         const QMatrix4x4 model = m_window->modelMatrix();
@@ -3468,7 +3481,7 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
         const float planeD = QVector3D::dotProduct(P0m, n);
         m_layers.activeOracle().stampRegion(edt.data(), rw, rh, vf,
                                sdf::Vec{float(n.x()), float(n.y()), float(n.z())}, planeD,
-                               halfThick, 0xFFFFFFFFu, 1.0f);
+                               basePlan.totalHalfWorld, 0xFFFFFFFFu, 1.0f);
     }
 
     std::vector<SplatSeed> seeds;
@@ -3482,22 +3495,18 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
         const float th = float(2.0 * kPi) * v;
         const float px = rr * std::cos(th);
         const float py = rr * std::sin(th);
-        // Espessura -> random depth through +/-halfThick along the model +Z.
+        // Depth budget -> jitter along the view normal (screen position fixed);
+        // the rest of the budget is the dab's sigma_z along its final normal.
         const float wz = (sprayHash01(nonce + s * 131 + 3, s * 57 + 7) - 0.5f) *
-                         2.0f * halfThick;
-        const QVector3D mb = modelInv.map(P0 + QVector3D(px * wpp, -py * wpp, 0.0f));
+                         2.0f * basePlan.jitterHalfWorld;
+        const QVector3D mb = modelInv.map(P0 + QVector3D(px * wpp, -py * wpp, 0.0f)) + n * wz;
         SplatSeed sd;
         sd.pos[0] = mb.x();
         sd.pos[1] = mb.y();
-        sd.pos[2] = mb.z() + wz;
-        sd.radius = rEff; // WYSIWYG-compensated scale (thin stamps shrink)
+        sd.pos[2] = mb.z();
         sd.rgb[0] = cr;
         sd.rgb[1] = cg;
         sd.rgb[2] = cb;
-        sd.opacity = opacity;
-        sd.flat = flat;
-        sd.falloff = falloff;
-        sd.relief = intent.relief;
         // Free spray has no real surface to derive a normal from, so the fallback
         // is the view normal (soft, coherent); the SDF oracle overrides it where
         // the spray lands on the real mass.
@@ -3514,7 +3523,20 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
         sd.normal[1] = finalN[1];
         sd.normal[2] = finalN[2];
         sd.ao = finalAO;
-        quatFromZTo(finalN, sd.quat);
+        // Per-dab frame: final normal + stamp tangent (re-orthonormalized);
+        // scales/opacity/falloff/relief come from the shared executor plan.
+        brushexec::DabPlan dab = basePlan;
+        brushexec::reframe(dab, finalN, tangModel, hasTang, tangentStrength);
+        sd.scale[0] = dab.scale[0];
+        sd.scale[1] = dab.scale[1];
+        sd.scale[2] = dab.scale[2];
+        sd.quat[0] = dab.quat[0];
+        sd.quat[1] = dab.quat[1];
+        sd.quat[2] = dab.quat[2];
+        sd.quat[3] = dab.quat[3];
+        sd.opacity = dab.opacity;
+        sd.falloff = dab.falloff;
+        sd.relief = dab.relief;
         seeds.push_back(sd);
     }
     if (seeds.empty())
@@ -3523,7 +3545,11 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
     const auto stampT0 = std::chrono::steady_clock::now();
     // Emit into the active layer; the visible emission appends to the composite
     // tail (SplatLayers clamps to the global remaining capacity).
-    m_layers.emitSeedsActive(seeds.data(), int(seeds.size()));
+    const int emittedActive = m_layers.emitSeedsActive(seeds.data(), int(seeds.size()));
+    YS_LOG("live/stamp", "requested=%d uncapped=%d emitted=%d droppedByCap=%d capComp=%d "
+                         "degraded=%d spacingLogicalPx=%.2f",
+           N, basePlan.splatsUncapped, emittedActive, int(seeds.size()) - emittedActive,
+           int(basePlan.capCompensated), int(basePlan.degraded), basePlan.stampSpacingLogicalPx);
     m_dbg.stampMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - stampT0).count();
 }
 
@@ -3653,308 +3679,6 @@ void PlaneRenderer::updateGlueHover(const QPointF &cursorDevicePx)
     m_glueHoverN = nView;
     m_glueHoverD = QVector3D::dotProduct(qM, nView);
     m_glueHoverValid = true;
-}
-
-void PlaneRenderer::emitAddMassCloud(const std::vector<float> &edt, int rw, int rh,
-                                     float centerDepth, const QSize &sz, float camDist,
-                                     const QPointF &centerPx, const toolintent::PaintIntent &intent,
-                                     uint32_t seed)
-{
-    if (rw <= 0 || rh <= 0 || edt.empty())
-        return;
-
-    // Same sizing model as emitSplatCloud (footprint -> refHalfWidth, Profundidade ->
-    // depth, Densidade -> count, Preenchimento -> radius, Fluxo -> opacity,
-    // Dureza -> edge softness).
-    const float wpp = worldPerPx(centerDepth, sz.height());
-    const float refHalfWidth = 0.5f * float(rw - 1) * wpp;
-    // Depth absolute (0..100 logical px, Size-independent), same derivation as
-    // emitSplatCloud: footprint carries dpr*(centerDepth/camDist).
-    const float dprDev = m_window ? float(m_window->devicePixelRatio()) : 1.0f;
-    const float wppLogical = wpp * dprDev * (centerDepth / camDist);
-    const float halfThick = splatcfg::halfThicknessWorld(intent.depthPx, wppLogical,
-                                                         2.0f * sdfcfg::kVoxelSize);
-
-    const QMatrix4x4 model = m_window->modelMatrix();
-    const QMatrix4x4 modelInv = model.inverted();
-    const QVector3D viewN = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
-    const QVector3D nView = viewN.lengthSquared() > 1e-8f ? viewN.normalized() : QVector3D(0, 0, 1);
-
-    // Per-splat orientation (local +Z = dome axis) is derived from the final
-    // surface normal in the loop below (PCA/view fallback or SDF gradient).
-
-    const float dens = std::max(0.0f, std::min(1.0f, intent.coverage)); // Densidade intent
-    const float radPx = 0.5f * float(rw - 1);
-    const float kPi = 3.14159265358979323846f;
-
-    const float areaMundo = kPi * refHalfWidth * refHalfWidth;
-    int N = int(std::lround(dens * splatcfg::kSplatsPerArea * areaMundo));
-    N = std::max(splatcfg::kMinSplatsPerStamp,
-                 std::min(splatcfg::kMaxSplatsPerStamp, N));
-
-    const float fill = std::max(splatcfg::kFillMin, std::min(splatcfg::kFillMax, intent.grain));
-    const float r = std::max(1.5f * wpp, fill * refHalfWidth);
-    const float flat = splatcfg::kFlat;
-    const float cr = float((intent.rgba >> 16) & 0xFFu) / 255.0f;
-    const float cg = float((intent.rgba >> 8) & 0xFFu) / 255.0f;
-    const float cb = float(intent.rgba & 0xFFu) / 255.0f;
-    const float intentAlphaF = float((intent.rgba >> 24) & 0xFFu) / 255.0f;
-    const float flow = std::max(0.0f, std::min(1.0f, intent.dabOpacity)); // Fluxo intent
-    const float opacity = std::max(0.0f, std::min(1.0f, intentAlphaF * flow));
-    const float falloff =
-        splatcfg::kEdgeSoftMin +
-        (splatcfg::kEdgeSoftMax - splatcfg::kEdgeSoftMin) *
-            (1.0f - std::max(0.0f, std::min(1.0f, intent.hardness)));
-
-    // WYSIWYG compensation (same as emitSplatCloud): centres within
-    // radPx - visualRadius; thin stamps shrink the scale to fit. N and the
-    // oracle footprint keep the original disk.
-    const bool compOk = wpp > 0.0f && radPx > 0.0f;
-    const splatcfg::FootprintComp compL =
-        compOk ? splatcfg::compensateFootprint(radPx, r / wpp, falloff) : splatcfg::FootprintComp{};
-    const float sampleRadPx = compOk ? compL.sampleRadiusPx : radPx;
-    const float rEff = compOk ? compL.effectiveSplatRadiusPx * wpp : r;
-
-    const int nonce = (int(centerPx.x() * 73.0f) * 131 + int(centerPx.y() * 19.0f) * 17 + 7) ^
-                      int(seed);
-
-    // Footprint centre on the camera plane (same as the free splat brush).
-    const QVector3D P0 = screenToWorld(centerPx, centerDepth, sz, camDist);
-    // SplatVolume stores splats in MODEL space, so the gather/snap use P0m.
-    const QVector3D P0m = modelInv.map(P0);
-
-    // --- Splat "cola" = depth snap (Shepard sheet, camera-plane prior) --------
-    // Contacts come from BOTH the existing SDF piece under the brush (sphere-trace,
-    // like the spray metaball) AND the pre-stroke splats (m_glueBase filters out
-    // anything created this stroke). Each contact contributes its depth along the
-    // view normal; the sheet blends them with the camera plane as prior, so where
-    // there is no surface the sheet stays on the camera plane and the stroke has a
-    // plane to continue on.
-    // Gather radius: cover the brush footprint plus margin (the splats are sparse,
-    // so a tight radius can fall between them and miss the surface entirely).
-    const float brushWorldR = std::max(2.0f * refHalfWidth, 4.0f * r);
-    const float cameraPlaneD = QVector3D::dotProduct(P0m, nView);
-    // Frozen hover plane (front surface) is the snap prior; fall back to the camera
-    // plane when no hover surface was found. The gather is centred on the point of
-    // that plane under the cursor (Q0m), so the search reaches the visible surface
-    // even when the cursor sits BEHIND it.
-    const bool planeValid = m_gluePlaneValid;
-    const QVector3D planeN = planeValid ? m_gluePlaneN : nView;
-    const float planeD = planeValid ? m_gluePlaneD : cameraPlaneD;
-    const QVector3D Q0m = P0m + planeN * (planeD - QVector3D::dotProduct(P0m, planeN));
-    const float q0f[3] = { float(Q0m.x()), float(Q0m.y()), float(Q0m.z()) };
-    // Same split as the glue commit: contacts from the effective-hit union,
-    // PCA/AO from the active layer only.
-    std::vector<Splat> activeNear;
-    std::vector<Splat> hitNear;
-    if (m_glueStroke)
-        activeNear = m_layers.activeVolume().gatherInRadius(q0f, brushWorldR, m_glueBase);
-    else
-        activeNear = m_layers.activeVolume().gatherInRadius(q0f, brushWorldR);
-    if (m_glueStroke)
-        hitNear = m_layers.gatherHitInRadius(q0f, brushWorldR, m_glueHitBase);
-    else {
-        const std::unordered_map<size_t, std::unordered_map<int64_t, size_t>> noBases;
-        hitNear = m_layers.gatherHitInRadius(q0f, brushWorldR, noBases);
-    }
-
-    struct Contact { float sx, sy, depth; }; // screen px + absolute model depth
-    std::vector<Contact> contacts;
-    contacts.reserve(hitNear.size() + 64);
-
-    // (a) SDF surface: sphere-trace a coarse grid over the footprint disk.
-    {
-        const int r = int(radPx);
-        const int G = 9;
-        for (int j = 0; j < G; ++j) {
-            for (int i = 0; i < G; ++i) {
-                const float fx = (i + 0.5f) / G * 2.0f - 1.0f; // -1..1
-                const float fy = (j + 0.5f) / G * 2.0f - 1.0f;
-                if (fx * fx + fy * fy > 1.0f)
-                    continue; // outside the disk
-                const int ix = int(std::floor(centerPx.x() - float(r) + (fx * 0.5f + 0.5f) * 2.0f * r));
-                const int iy = int(std::floor(centerPx.y() - float(r) + (fy * 0.5f + 0.5f) * 2.0f * r));
-                if (ix < 0 || iy < 0 || ix >= rw || iy >= rh)
-                    continue;
-                if (edt[size_t(iy) * size_t(rw) + ix] > 0.0f)
-                    continue;
-                const QPointF sp(centerPx.x() + fx * radPx, centerPx.y() + fy * radPx);
-                QVector3D ro, rd;
-                cursorRay(sz, modelInv, camDist, sp, ro, rd);
-                float t = 0.0f;
-                const float rayLen = rd.length();
-                if (!sphereTraceModel(ro, rd, t) || t * rayLen > camDist + 0.5f)
-                    continue;
-                // cursorRay returns model-space ro/rd; the hit is already model.
-                const QVector3D qm = ro + rd * t;
-                contacts.push_back(
-                    { float(sp.x()), float(sp.y()), float(QVector3D::dotProduct(qm, nView)) });
-            }
-        }
-    }
-
-    // (b) Pre-stroke splats under the brush (projected to screen).
-    {
-        const int stride = hitNear.size() > 128 ? int(hitNear.size() / 128) + 1 : 1;
-        for (size_t i = 0; i < hitNear.size(); i += size_t(stride)) {
-            const QVector3D sp(hitNear[i].pos[0], hitNear[i].pos[1], hitNear[i].pos[2]);
-            QPointF scr;
-            if (!worldToScreen(model.map(sp), sz, camDist, scr))
-                continue;
-            contacts.push_back(
-                { float(scr.x()), float(scr.y()), float(QVector3D::dotProduct(sp, nView)) });
-        }
-    }
-
-    YS_LOG("glue/mass",
-            "stroke=%d base=%zu near=%zu active=%zu contacts=%zu plane=%d planeD=%.4f "
-            "cameraPlaneD=%.4f brushR=%.4f Q0m=(%.4f,%.4f,%.4f)",
-            int(m_glueStroke), m_glueBase.size(), hitNear.size(), activeNear.size(),
-            contacts.size(), int(planeValid),
-            planeD, cameraPlaneD, brushWorldR, Q0m.x(), Q0m.y(), Q0m.z());
-
-    // Shepard sheet over the footprint screen bbox with the camera plane as prior.
-    constexpr int kG = 64;
-    const float bx0 = centerPx.x() - radPx, bx1 = centerPx.x() + radPx;
-    const float by0 = centerPx.y() - radPx, by1 = centerPx.y() + radPx;
-    const float rGrid = std::max(2.0f, 0.5f * radPx);
-    const float rGrid2 = rGrid * rGrid;
-    const float diagPx = std::sqrt((bx1 - bx0) * (bx1 - bx0) + (by1 - by0) * (by1 - by0));
-    const float priorDist = 0.2f * diagPx;
-    const float w0 = 1.0f / (priorDist * priorDist + rGrid2);
-    std::vector<float> zgrid(size_t(kG) * size_t(kG), 0.0f);
-    if (!contacts.empty()) {
-        for (int j = 0; j < kG; ++j) {
-            const float sy = by0 + (by1 - by0) * float(j) / float(kG - 1);
-            for (int i = 0; i < kG; ++i) {
-                const float sx = bx0 + (bx1 - bx0) * float(i) / float(kG - 1);
-                float wsum = w0, dsum = w0 * planeD;
-                for (const Contact &c : contacts) {
-                    const float dx = sx - c.sx, dy = sy - c.sy;
-                    const float w = 1.0f / (dx * dx + dy * dy + rGrid2);
-                    wsum += w;
-                    dsum += w * c.depth;
-                }
-                zgrid[size_t(j) * size_t(kG) + size_t(i)] = dsum / wsum;
-            }
-        }
-    }
-    auto sheetAt = [&](float sx, float sy) -> float {
-        if (contacts.empty())
-            return planeD;
-        float gx = (sx - bx0) / (bx1 - bx0) * float(kG - 1);
-        float gy = (sy - by0) / (by1 - by0) * float(kG - 1);
-        gx = std::max(0.0f, std::min(float(kG - 1), gx));
-        gy = std::max(0.0f, std::min(float(kG - 1), gy));
-        const int i0 = int(std::floor(gx)), j0 = int(std::floor(gy));
-        const int i1 = std::min(i0 + 1, kG - 1), j1 = std::min(j0 + 1, kG - 1);
-        const float fx = gx - float(i0), fy = gy - float(j0);
-        const float a = zgrid[size_t(j0) * size_t(kG) + size_t(i0)];
-        const float b = zgrid[size_t(j0) * size_t(kG) + size_t(i1)];
-        const float c = zgrid[size_t(j1) * size_t(kG) + size_t(i0)];
-        const float d = zgrid[size_t(j1) * size_t(kG) + size_t(i1)];
-        return (a * (1.0f - fx) + b * fx) * (1.0f - fy) + (c * (1.0f - fx) + d * fx) * fy;
-    };
-
-    // Cola: ONE coherent surface normal per stamp, from the local cloud geometry
-    // (PCA mean plane via splatLocalFrame, smallest-eigenvalue direction), oriented
-    // toward the view plane. This is model-space and orbit-invariant, so the piece
-    // shades its real form. Empty/degenerate cloud -> planeN (fallback inside).
-    const float planeNf[3] = { float(planeN.x()), float(planeN.y()), float(planeN.z()) };
-    // (1) Stable surface normal: PCA mean plane, SOFTLY blended with the view plane
-    // by a continuous anisotropy confidence (no hard valid/!valid flip when the
-    // cloud swells isotropic), then temporally blended with the previous stamp so
-    // adjacent stamps stop popping between tones.
-    const SplatFrame frame = splatLocalFrame(activeNear.data(), int(activeNear.size()), planeNf);
-    float conf = 0.0f;
-    if (frame.scale[2] > 1e-6f) {
-        conf = std::max(0.0f,
-                        std::min(1.0f, (0.5f * frame.scale[2] - frame.scale[0]) /
-                                           (0.5f * frame.scale[2] + 1e-9f)));
-    }
-    float outN[3];
-    for (int k = 0; k < 3; ++k)
-        outN[k] = planeNf[k] + (frame.normal[k] - planeNf[k]) * conf;
-    const float onl = std::sqrt(outN[0] * outN[0] + outN[1] * outN[1] + outN[2] * outN[2]);
-    if (onl > 1e-6f) { outN[0] /= onl; outN[1] /= onl; outN[2] /= onl; }
-    // (2) Cheap AO from the local neighbour count (crevice / thick mass darkens).
-    const float aoT = float(activeNear.size()) / splatcfg::kAoRefCount;
-    float ao = std::max(splatcfg::kAoMin, 1.0f / (1.0f + aoT));
-    ao = 1.0f + (ao - 1.0f) * splatcfg::kAoStrength;
-
-    // Stamp this stroke's footprint slab into the (non-rendered) SDF oracle, so the
-    // per-splat oracle below reads the real box surface (front/back/side normals)
-    // instead of the view/PCA fallback. 1:1 footprint, extruded ±halfThick.
-    {
-        ViewFrame vf;
-        std::copy(model.constData(), model.constData() + 16, vf.model);
-        vf.camDist = camDist;
-        vf.tanHalfFov = std::tan(kFovDeg * 0.5f * kDeg2Rad);
-        vf.aspect = sz.height() > 0 ? float(sz.width()) / float(sz.height()) : 1.0f;
-        vf.fbW = sz.width();
-        vf.fbH = sz.height();
-        m_layers.activeOracle().stampRegion(edt.data(), rw, rh, vf,
-                               sdf::Vec{float(planeN.x()), float(planeN.y()), float(planeN.z())},
-                               planeD, halfThick, 0xFFFFFFFFu, 1.0f);
-    }
-
-    std::vector<SplatSeed> seeds;
-    seeds.reserve(size_t(N));
-    for (int s = 0; s < N; ++s) {
-        const float u = sprayHash01(nonce + s * 131 + 1, s * 57 + 3);
-        const float v = sprayHash01(nonce + s * 131 + 2, s * 57 + 5);
-        const float rr = sampleRadPx * std::sqrt(u); // WYSIWYG-compensated disk radius
-        const float th = float(2.0 * kPi) * v;
-        const float px = rr * std::cos(th);
-        const float py = rr * std::sin(th);
-        const QPointF scr(centerPx.x() + px, centerPx.y() + py);
-        // In-plane footprint position on the camera plane (model space).
-        const QVector3D mb = modelInv.map(P0 + QVector3D(px * wpp, -py * wpp, 0.0f));
-        // Snap depth to the sheet (absolute model depth along nView).
-        const float sheet = sheetAt(float(scr.x()), float(scr.y()));
-        // Espessura -> the cloud's own depth spread around the snapped sheet.
-        const float wz = (sprayHash01(nonce + s * 131 + 3, s * 57 + 7) - 0.5f) *
-                         2.0f * halfThick;
-        const QVector3D pos = mb + planeN * (sheet - QVector3D::dotProduct(mb, planeN) + wz);
-
-        SplatSeed sd;
-        sd.pos[0] = pos.x();
-        sd.pos[1] = pos.y();
-        sd.pos[2] = pos.z();
-        sd.radius = rEff; // WYSIWYG-compensated scale (thin stamps shrink)
-        sd.rgb[0] = cr;
-        sd.rgb[1] = cg;
-        sd.rgb[2] = cb;
-        sd.opacity = opacity;
-        sd.flat = flat;
-        sd.falloff = falloff;
-        sd.relief = intent.relief;
-        // Surface normal + AO: the PCA/view fallback, overridden by the SDF oracle
-        // wherever there is mass near the splat (gradient normal + SDF AO).
-        float finalN[3] = { outN[0], outN[1], outN[2] };
-        float finalAO = ao;
-        {
-            sdf::Vec on; float oao = 0.0f;
-            if (splatoracle::sample(m_layers.activeOracle(), sdf::Vec{sd.pos[0], sd.pos[1], sd.pos[2]}, on, oao)) {
-                finalN[0] = on.x; finalN[1] = on.y; finalN[2] = on.z;
-                finalAO = oao;
-            }
-        }
-        sd.normal[0] = finalN[0];
-        sd.normal[1] = finalN[1];
-        sd.normal[2] = finalN[2];
-        sd.ao = finalAO;
-        quatFromZTo(finalN, sd.quat);
-        seeds.push_back(sd);
-    }
-    if (seeds.empty())
-        return;
-
-    const auto stampT0 = std::chrono::steady_clock::now();
-    // Emit into the active layer; the visible emission appends to the composite
-    // tail (SplatLayers clamps to the global remaining capacity).
-    m_layers.emitSeedsActive(seeds.data(), int(seeds.size()));
-    m_dbg.stampMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - stampT0).count();
 }
 
 void PlaneRenderer::startNextFrame()
@@ -5139,13 +4863,42 @@ void TriangleWindow::splatStamp(const QPointF &devicePx)
         }
     }
 
-    if (m_glueMode) {
-        m_renderer->emitAddMassCloud(edt, rw, rh, centerDepth, sz, m_camDist, devicePx,
-                                     intent, m_renderer->nextSplatSeed());
-    } else {
-        m_renderer->emitSplatCloud(edt, rw, rh, centerDepth, sz, m_camDist, devicePx,
-                                   intent, m_renderer->nextSplatSeed());
+    // Smoothed stamp-to-stamp tangent (device px, Y-down) for tangential
+    // elongation: direction EMA + confidence from the step length relative
+    // to the brush radius. A click (no previous stamp, or ~zero movement)
+    // stays isotropic. Only the !m_glueMode path reaches this function
+    // (glue mode defers to the DepthField commit), so emission is always the
+    // live executor path — the former glueMode->emitAddMassCloud branch was
+    // unreachable and has been deleted with that emitter.
+    if (m_havePrevStamp) {
+        const QPointF delta = devicePx - m_prevStampPx;
+        const float len = std::sqrt(float(delta.x() * delta.x() + delta.y() * delta.y()));
+        if (len > 1.0f) {
+            const float dirx = float(delta.x()) / len;
+            const float diry = float(delta.y()) / len;
+            const float brushRDev = std::max(1.0f, float(r));
+            const float targetStrength = std::min(1.0f, len / (0.5f * brushRDev));
+            if (m_stampTangentStrength <= 0.0f) {
+                m_stampTangent[0] = dirx;
+                m_stampTangent[1] = diry;
+                m_stampTangentStrength = targetStrength;
+            } else {
+                float tx = 0.5f * m_stampTangent[0] + 0.5f * dirx;
+                float ty = 0.5f * m_stampTangent[1] + 0.5f * diry;
+                const float tl = std::sqrt(tx * tx + ty * ty);
+                if (tl > 1e-6f) {
+                    m_stampTangent[0] = tx / tl;
+                    m_stampTangent[1] = ty / tl;
+                }
+                m_stampTangentStrength =
+                    0.5f * m_stampTangentStrength + 0.5f * targetStrength;
+            }
+        }
     }
+    m_prevStampPx = devicePx;
+    m_havePrevStamp = true;
+    m_renderer->emitSplatCloud(edt, rw, rh, centerDepth, sz, m_camDist, devicePx, intent,
+                               m_renderer->nextSplatSeed(), m_stampTangent, m_stampTangentStrength);
     // Coarse dirty marking: a stamp may emit zero splats at the cap, but
     // flagging dirty here keeps every emission path covered.
     markProjectDirty();
@@ -5474,6 +5227,12 @@ void TriangleWindow::mousePressEvent(QMouseEvent *event)
                 m_renderer->captureAnchor();
                 m_renderer->clearHover();
                 m_lastSplatPx = devicePx;
+                // Fresh tangent state: the press stamp is a click (isotropic);
+                // elongation ramps in with stamp-to-stamp movement.
+                m_havePrevStamp = false;
+                m_stampTangent[0] = 0.0f;
+                m_stampTangent[1] = 0.0f;
+                m_stampTangentStrength = 0.0f;
                 splatStamp(devicePx);
             }
         }
@@ -5527,16 +5286,26 @@ void TriangleWindow::mouseMoveEvent(QMouseEvent *event)
             paintTo(event->position());
         } else {
             // No glue: live emission in 3D. Interpolates between the last stamp and
-            // the cursor (step ~ quarter of the brush radius) and stamps a cloud at each.
+            // the cursor with the EXECUTOR's dab-derived spacing (transverse
+            // visual radius, footprint-bounded) so per-pass build-up does not
+            // vary with Fill/Size alone — the old fixed 0.25*brushRadius step
+            // ignored dab size entirely.
             const float dpr = static_cast<float>(devicePixelRatio());
             const QPointF devicePx = event->position() * static_cast<qreal>(dpr);
             const float centerDepth = std::max(0.05f, cursorDepth());
             const int frozenSizePx = m_paintFrozen ? m_paintIntent.sizePx : m_brushRadius;
-            const int r = qMax(
-                1, static_cast<int>(static_cast<float>(frozenSizePx) * dpr *
-                                        (centerDepth / m_camDist) +
-                                    0.5f));
-            const float step = qMax(1.0f, static_cast<float>(r) * 0.25f);
+            const toolintent::PaintIntent liveIntent =
+                m_paintFrozen ? m_paintIntent : snapshotPaintIntent();
+            const float wppLogicalLive = worldPerPx(centerDepth, swapChainImageSize().height()) *
+                                         dpr * (centerDepth / m_camDist);
+            const float footprintLogicalLive = float(std::max(1, frozenSizePx));
+            brushexec::DabPlan spacingPlan = brushexec::resolve(
+                liveIntent, wppLogicalLive, footprintLogicalLive,
+                3.14159265358979323846f * footprintLogicalLive * footprintLogicalLive,
+                splatcfg::kMaxSplatsPerStamp, 2.0f * sdfcfg::kVoxelSize, brushexec::Frame{});
+            const float stepLogical = std::max(1.0f, spacingPlan.stampSpacingLogicalPx);
+            const float step = std::max(
+                1.0f, stepLogical * dpr * (centerDepth / m_camDist));
             const QPointF d = devicePx - m_lastSplatPx;
             const float dist = std::sqrt(static_cast<float>(d.x() * d.x() + d.y() * d.y()));
             const int steps = static_cast<int>(dist / step);

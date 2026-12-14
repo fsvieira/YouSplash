@@ -136,10 +136,9 @@ Splat SplatLayers::splatFromSeed(const SplatSeed &sd) {
     sp.pos[0] = sd.pos[0];
     sp.pos[1] = sd.pos[1];
     sp.pos[2] = sd.pos[2];
-    const float r = std::max(1e-6f, sd.radius);
-    sp.scale[0] = r;
-    sp.scale[1] = r;
-    sp.scale[2] = std::max(1e-6f, r * sd.flat);
+    sp.scale[0] = std::max(1e-6f, sd.scale[0]);
+    sp.scale[1] = std::max(1e-6f, sd.scale[1]);
+    sp.scale[2] = std::max(1e-6f, sd.scale[2]);
     for (int k = 0; k < 4; ++k)
         sp.quat[k] = sd.quat[k];
     for (int k = 0; k < 3; ++k)

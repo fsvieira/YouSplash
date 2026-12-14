@@ -116,11 +116,10 @@ static void testEmission() {
         const float y = (1.0f - 2.0f * ms.sy / float(kFb)) * halfW;
         SplatSeed sd;
         sd.pos[0] = x; sd.pos[1] = y; sd.pos[2] = ms.along; // along the +Z normal
-        sd.radius = cloud.rWorld;
+        sd.scale[0] = sd.scale[1] = sd.scale[2] = cloud.rWorld;
         sd.quat[0] = sd.quat[1] = sd.quat[2] = 0.0f; sd.quat[3] = 1.0f;
         sd.rgb[0] = 0.0f; sd.rgb[1] = 1.0f; sd.rgb[2] = 0.0f;
         sd.opacity = 1.0f;
-        sd.flat = splatcfg::kFlat;
         seeds.push_back(sd);
     }
     SplatVolume vol;

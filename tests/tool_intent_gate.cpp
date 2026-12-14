@@ -14,6 +14,7 @@
 //
 // Pass criteria (exit 0).
 
+#include "brush_executor.hpp"
 #include "mask.hpp"
 #include "splat_config.hpp"
 #include "splat_glue.hpp"
@@ -185,6 +186,101 @@ int main() {
                 inRibbon = false;
         }
         CHECK(inRibbon, "ribbon: centres inside the ribbon");
+    }
+
+    // --- Executor invariants over the intent (brush_executor.hpp) ----------
+    // Total-thickness invariant: the same depthPx gives the same TOTAL budget
+    // (jitter + V*sigma_z) at every Size/Fill/preset — the old spherical model
+    // added the fill-dependent sphere extent on top. Hardness-normalized
+    // visual radius: visualTransverse == Fill*Size at every Hardness.
+    // Density: one count formula; a binding cap compensates dab area and is
+    // flagged, never a silent hole. (Detailed frame/elongation/EDT-tangent
+    // assertions live in brush_executor_gate.)
+    {
+        const float wppL = 0.005f, voxelFloor = 0.01f;
+        struct Preset { float hardness; int depth; float cov; float grain; float flow; };
+        const Preset presets[] = {
+            { 0.80f, 10, 0.50f, 0.21f, 0.50f }, // Points (recalibrated tuples)
+            { 0.30f, 10, 0.35f, 0.51f, 0.35f }, // Mist
+            { 0.20f, 7,  0.60f, 0.67f, 0.25f }, // Watercolor
+            { 0.95f, 13, 0.90f, 0.70f, 1.00f }, // Solid
+        };
+        for (const Preset &pr : presets) {
+            const float totalWant = splatcfg::halfThicknessWorld(pr.depth, wppL, voxelFloor);
+            for (int sizePx : { 1, 8, 25, 50 }) {
+                toolintent::PaintIntent in;
+                in.sizePx = sizePx;
+                in.depthPx = pr.depth;
+                in.rgba = toolintent::packRGBA(255, 0, 0, 255);
+                in.hardness = pr.hardness;
+                in.coverage = pr.cov;
+                in.grain = pr.grain;
+                in.dabOpacity = pr.flow;
+                const float area = brushexec::kPi * float(sizePx) * float(sizePx);
+                const auto plan = brushexec::resolve(in, wppL, float(sizePx), area, 400,
+                                                     voxelFloor, brushexec::Frame{});
+                CHECK(near(plan.totalHalfWorld, totalWant, 1e-7f),
+                      "exec: total half-thickness Size/Fill/preset invariant");
+                const float recon =
+                    plan.jitterHalfWorld + plan.visualRadiusFactor * plan.sigmaNormalWorld;
+                const float floorZ = splatcfg::kMinSigmaZFactor * plan.sigmaTangentWorld;
+                CHECK(recon <= totalWant + 1e-6f ||
+                          near(plan.sigmaNormalWorld, floorZ, 1e-9f),
+                      "exec: budget split exact unless the sigma_z floor binds");
+                CHECK(recon >= totalWant - 1e-6f ||
+                          plan.jitterHalfWorld == 0.0f,
+                      "exec: jitter fills the remainder of the budget");
+            }
+        }
+        // Hardness-normalized visual radius across the full Hardness range.
+        float visualRef = -1.0f;
+        for (float hardness : { 0.0f, 0.5f, 1.0f }) {
+            toolintent::PaintIntent in;
+            in.sizePx = 20;
+            in.depthPx = 8;
+            in.hardness = hardness;
+            in.coverage = 0.5f;
+            in.grain = 0.30f;
+            in.dabOpacity = 1.0f;
+            const auto plan = brushexec::resolve(in, wppL, 20.0f, brushexec::kPi * 400.0f, 400,
+                                                 voxelFloor, brushexec::Frame{});
+            CHECK(near(plan.visualTransverseLogicalPx, 6.0f, 1e-4f),
+                  "exec: visual radius == Fill*Size regardless of Hardness");
+            if (visualRef < 0.0f)
+                visualRef = plan.visualTransverseLogicalPx;
+            CHECK(plan.visualTransverseLogicalPx == visualRef,
+                  "exec: visual radius identical at every Hardness");
+        }
+        // Density count + cap compensation (moderate cap preserves dab area;
+        // grain 0.35 fixture completes inside the tangent footprint bound).
+        {
+            toolintent::PaintIntent in;
+            in.sizePx = 20;
+            in.depthPx = 13;
+            in.hardness = 0.95f;
+            in.coverage = 0.90f;
+            in.grain = 0.35f;
+            in.dabOpacity = 1.0f;
+            brushexec::Frame fr;
+            fr.tangent[0] = 1.0f;
+            fr.hasTangent = true;
+            const float area = brushexec::kPi * 400.0f;
+            const auto uncapped = brushexec::resolve(in, wppL, 20.0f, area, 0, voxelFloor, fr);
+            const auto capped = brushexec::resolve(in, wppL, 20.0f, area, 170, voxelFloor, fr);
+            CHECK(capped.splats == 170 && capped.capCompensated && !capped.degraded,
+                  "exec: binding cap compensates without degradation");
+            const double areaU = double(uncapped.visualTransverseLogicalPx) *
+                                 double(uncapped.visualTangentLogicalPx) *
+                                 double(uncapped.splatsUncapped);
+            const double areaC = double(capped.visualTransverseLogicalPx) *
+                                 double(capped.visualTangentLogicalPx) * double(capped.splats);
+            CHECK(areaC >= 0.95 * areaU, "exec: cap compensation preserves coverage area");
+            const auto extreme = brushexec::resolve(in, wppL, 50.0f, brushexec::kPi * 2500.0f, 10,
+                                                    voxelFloor, brushexec::Frame{});
+            // (sizePx in the intent is 20 here; footprint 50 drives the count)
+            CHECK(extreme.splats == 10 && extreme.degraded,
+                  "exec: extreme cap reports degradation instead of silent holes");
+        }
     }
 
     // --- Intent defaults carry the new depth semantics.

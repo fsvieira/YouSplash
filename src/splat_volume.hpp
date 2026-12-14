@@ -8,17 +8,21 @@
 #include <unordered_set>
 #include <vector>
 
-// One world-space emission seed: center, in-plane radius, orientation quaternion,
-// color, opacity, edge softness and surface normal. The commit (Qt side) unprojects
-// the 2D spray seeds onto the cursor plane and fills these; SplatVolume stays Qt-free
-// and only stores.
+// One world-space emission seed: center, per-axis world sigmas along the
+// local axes defined by `quat` (scale[0] = tangent, scale[1] = transverse,
+// scale[2] = normal for brush dabs — the executor's convention; scale still
+// maps 1:1 onto Splat::scale, so any consistent (quat, scale) pair works),
+// orientation quaternion, color, opacity, edge softness and surface normal.
+// The commit (Qt side) unprojects the 2D spray seeds onto the cursor plane
+// and fills these; SplatVolume stays Qt-free and only stores. Seeds are
+// anisotropic by construction (the old radius+flat spherical forcing is gone;
+// brush_executor.hpp derives scale[3] from the Depth budget).
 struct SplatSeed {
     float pos[3] = { 0.0f, 0.0f, 0.0f };
-    float radius = 0.0f;      // in-plane world radius (scale.xy)
+    float scale[3] = { 1e-6f, 1e-6f, 1e-6f }; // world sigmas along local axes (floored at 1e-6 on emit)
     float quat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     float rgb[3] = { 1.0f, 1.0f, 1.0f };
     float opacity = 1.0f;
-    float flat = splatcfg::kFlat; // scale.z = radius * flat
     float falloff = splatcfg::kEdgeSoftMin; // edge softness s in [0,1] (Dureza)
     float normal[3] = { 0.0f, 0.0f, 1.0f }; // model-space surface normal (unit)
     float ao = 1.0f;          // baked ambient occlusion in [0,1] (1 = open)

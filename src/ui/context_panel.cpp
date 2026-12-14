@@ -211,21 +211,32 @@ ContextPanel::ContextPanel(QWidget *parent)
     // keeps the renderer in sync). Size/Color are left to the user. The guard
     // m_applyingPreset stops the valueChanged handlers from clearing the selection
     // while the preset is being applied.
+    // Recalibrated for the executor semantics (brush_executor.hpp): Fill is now
+    // the VISUAL dab radius fraction (hardness-normalized), and Depth is the
+    // TOTAL cloud half-thickness. Fill preserves the old rendered grain size
+    // (oldFill * visualRadiusFactor(oldHardness) at reference Size 8, clamped
+    // to the 5..70 slider; Solid's old 1.72x visual overshoot was capped by
+    // the footprint fit, so 70 — visual 0.70x brush — restores a fitting disk
+    // with a centre band to sample in, plus tangential elongation on drags).
+    // Depth preserves the old perceived total at Size 8 (old jitter depth +
+    // old visual radius, Solid's visual capped at the footprint radius):
+    // Points 8+1.7=10, Mist 6+4.1=10, Watercolor 2+5.3=7, Solid 5+8=13.
+    // Hardness/Alpha/Density/Flow are unchanged (edge/opacity/count intents).
     {
         const struct {
             const char *label;
             const char *tip;
             int hardness;   // 0..100 (Hardness)
             int alpha;      // 0..255 (Alpha)
-            int depth;      // 0..100 (Depth, Size units; preserves look at reference Size 8)
+            int depth;      // 0..100 (Depth TOTAL half-thickness, Size units)
             int density;    // 0..100 (Density)
-            int fill;       // 5..70 (Fill)
+            int fill;       // 5..70 (Fill = visual radius fraction of Size)
             int flow;       // 0..100 (Flow)
         } presets[] = {
-            {"Points",   "Sharp dots (discrete disk).",                   80, 255, 8, 50,  8,  50},
-            {"Mist",    "Translucent 3D mist (overlapping diffuse patches).",  30,  89, 6, 35, 25,  35},
-            {"Watercolor", "Translucent watercolor film (thin diffuse layer).",  20,  64, 2, 60, 35,  25},
-            {"Solid",   "Solid sharp stroke (large overlapping splats).",   95, 255, 5, 90, 60, 100},
+            {"Points",   "Sharp dots (discrete disk).",                   80, 255, 10, 50, 21,  50},
+            {"Mist",    "Translucent 3D mist (overlapping diffuse patches).",  30,  89, 10, 35, 51,  35},
+            {"Watercolor", "Translucent watercolor film (thin diffuse layer).",  20,  64, 7, 60, 67,  25},
+            {"Solid",   "Solid sharp stroke (large overlapping splats).",   95, 255, 13, 90, 70, 100},
         };
         auto *presetGroup = new QButtonGroup(splatPage);
         presetGroup->setExclusive(true);

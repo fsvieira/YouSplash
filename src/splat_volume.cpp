@@ -28,10 +28,9 @@ int SplatVolume::emitSeeds(const SplatSeed *seeds, int n) {
         sp.pos[0] = sd.pos[0];
         sp.pos[1] = sd.pos[1];
         sp.pos[2] = sd.pos[2];
-        const float r = std::max(1e-6f, sd.radius);
-        sp.scale[0] = r;
-        sp.scale[1] = r;
-        sp.scale[2] = std::max(1e-6f, r * sd.flat);
+        sp.scale[0] = std::max(1e-6f, sd.scale[0]);
+        sp.scale[1] = std::max(1e-6f, sd.scale[1]);
+        sp.scale[2] = std::max(1e-6f, sd.scale[2]);
         sp.quat[0] = sd.quat[0];
         sp.quat[1] = sd.quat[1];
         sp.quat[2] = sd.quat[2];
@@ -58,7 +57,7 @@ int SplatVolume::emitSeeds(const SplatSeed *seeds, int n) {
 
         // Grow the AABB by the splat center +- its max world extent (a rotation-
         // invariant bound: the largest scale axis).
-        const float ext = std::max(r, sp.scale[2]);
+        const float ext = std::max(sp.scale[0], std::max(sp.scale[1], sp.scale[2]));
         for (int k = 0; k < 3; ++k) {
             const float lo = sd.pos[k] - ext;
             const float hi = sd.pos[k] + ext;

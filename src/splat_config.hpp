@@ -27,27 +27,26 @@ inline constexpr float kCellSize = 0.02f;   // world units per bucket cell edge
 // hard ceiling the free-list is sized to.
 inline constexpr int   kMaxSplats = 2 << 20; // hard cap on resident splats
 
-// --- Splat model ------------------------------------------------------------
-// Through-thickness flatness: scale.z = scale.xy * kFlat. Currently 1.0 so the
-// splats are spherical (a sphere projects to a rotation-invariant circle, which
-// avoids the thin-quad rasterisation flicker that a flattened disc shows while
-// orbiting). The in-plane size is a fixed fraction of the emission cell; flat is
-// fixed for the prototype (manual multi-resolution is a deliberate limitation).
-inline constexpr float kFlat = 1.0f;
-
 // --- Area-based random emission (SplatPaint) --------------------------------
 // The cloud is N points placed uniformly at random (by area) inside the brush
 // disk; N is driven by Densidade (density) as a fraction of the disk area, so
-// the look is zoom-consistent. The splat radius is `fill * refHalfWidth` where
-// `fill` is the Preenchimento slider (0.05..0.70); Profundidade -> random depth
-// spread; Fluxo -> per-dab opacity; Dureza -> edge softness.
+// the look is zoom-consistent. The executor (src/brush_executor.hpp) turns the
+// Preenchimento slider (0.05..0.70) into a hardness-normalized dab sigma (its
+// VISUAL radius is `fill * brushRadius`, independent of Hardness); Profundidade
+// is the TOTAL cloud half-thickness budget (centre jitter + z-extent, see the
+// executor); Fluxo -> per-dab opacity; Dureza -> edge softness only.
 inline constexpr float kFillMin     = 0.05f; // Preenchimento slider range (min)
 inline constexpr float kFillMax     = 0.70f; // Preenchimento slider range (max)
-inline constexpr float kFillDefault = 0.10f; // Preenchimento default (r = fill*refHalfWidth)
+inline constexpr float kFillDefault = 0.10f; // Preenchimento default (visual radius = fill*brushRadius)
 inline constexpr float kFlowDefault = 1.0f;  // Fluxo default (per-dab opacity)
 inline constexpr int   kMinSplatsPerStamp = 4;      // density -> N clamp (min)
 inline constexpr int   kMaxSplatsPerStamp = 400;    // density -> N clamp (max)
-inline constexpr float kSplatsPerArea     = 25000.0f; // N per world unit^2 at dens=1
+// Legacy world-space density (N per world unit^2 at dens=1). Kept only as the
+// calibration reference for kSplatsPerLogicalArea below (the value the old
+// world formula produced per logical px^2 at the reference stroke depth:
+// 25000 * (2*3*tan(22.5deg)/800)^2 ~= 0.24); emitters no longer use it.
+inline constexpr float kSplatsPerArea     = 25000.0f; // N per world unit^2 at dens=1 (legacy)
+inline constexpr float kSplatsPerLogicalArea = 0.24f; // N per logical px^2 at dens=1 (executor)
 
 // SplatGlue defers the whole stroke to one commit on mouse-up, so a long drag
 // covers a large area and N (area-driven) can blow up. This is the per-stroke
@@ -62,16 +61,22 @@ inline constexpr int   kMaxSplatsPerStroke = 8192;  // hard cap on splats per st
 inline constexpr float kEdgeSoftMin = 0.0f; // softness at Dureza = 1 (crisp)
 inline constexpr float kEdgeSoftMax = 1.0f; // softness at Dureza = 0 (very soft)
 
-// --- Brush Depth (Profundidade, splat cloud half-thickness) -----------------
-// Independent of Size: Depth is the cloud HALF-thickness in the same logical
-// (dpr=1) pixel units as the Size slider, so its range 0..100 spans twice the
-// Size max (50) for every brush. The executor converts it with ONE helper
-// (halfThicknessWorld) at all three emission sites; each site derives "world
-// per logical px" from its own existing refHalfWidth scaling (glue: dpr and
-// centerDepth/camDist factors; live: footprint radius already carries them),
-// so the factors stay exactly as before and the value must NOT be multiplied
-// by Size again. Legacy files carry a 0..1 thickness fraction of Size; the
-// migration (main.cpp, radius already parsed) is lossless: radius <= 50 and
+// --- Brush Depth (Profundidade, TOTAL splat cloud half-thickness) -----------
+// Independent of Size: Depth is the TOTAL cloud half-thickness at the stroke
+// plane — centre jitter PLUS the ellipsoid z-extent (visualRadiusFactor *
+// sigma_z) — in the same logical (dpr=1) pixel units as the Size slider, so
+// its range 0..100 spans twice the Size max (50) for every brush. The executor
+// (src/brush_executor.hpp) splits this one budget between jitter and sigma_z
+// (kDepthJitterFrac below, subject to the anti-flicker floor), so the same
+// depthPx means the same total thickness in every preset/mode/Size — unlike
+// the old spherical model, where the sphere extent (fill-dependent) added on
+// top of the jitter. The conversion helper (halfThicknessWorld) is shared by
+// both placement strategies; each site derives "world per logical px" from
+// its own existing refHalfWidth scaling (glue: dpr and centerDepth/camDist
+// factors; live: footprint radius already carries them), so the factors stay
+// exactly as before and the value must NOT be multiplied by Size again.
+// Legacy files carry a 0..1 thickness fraction of Size; the migration
+// (main.cpp, radius already parsed) is lossless: radius <= 50 and
 // thickness <= 1 always land in 0..100.
 inline constexpr int kDepthMin     = 0;
 inline constexpr int kDepthMax     = 100;
@@ -86,13 +91,53 @@ inline int legacyThicknessToDepth(float thickness, int radiusPx) {
     return std::max(kDepthMin, std::min(kDepthMax, d));
 }
 
-// World half-thickness for an absolute depth value, floored at `voxelFloor`
-// (2*kVoxelSize at every emission site, as before). `worldPerLogicalPx` is the
-// world size of ONE logical (dpr=1) pixel at the stroke depth — size-free.
+// TOTAL world half-thickness for an absolute depth value, floored at
+// `voxelFloor` (2*kVoxelSize at every emission site, as before).
+// `worldPerLogicalPx` is the world size of ONE logical (dpr=1) pixel at the
+// stroke depth — size-free. This is the whole Depth budget: the executor
+// guarantees jitterHalf + visualRadiusFactor*sigma_z == this value (except
+// when the anti-flicker sigma_z floor alone exceeds it).
 inline float halfThicknessWorld(int depthPx, float worldPerLogicalPx, float voxelFloor) {
     const int d = std::max(kDepthMin, std::min(kDepthMax, depthPx));
     return std::max(voxelFloor, float(d) * std::max(0.0f, worldPerLogicalPx));
 }
+
+// --- Brush executor (src/brush_executor.hpp) --------------------------------
+// Depth split: this fraction of the total budget goes to centre jitter; the
+// rest buys the ellipsoid z-extent (sigma_z = rest/visualRadiusFactor), then
+// the floor/cap below clamp sigma_z and jitter absorbs the remainder so the
+// total invariant holds whenever the floor permits.
+inline constexpr float kDepthJitterFrac = 0.50f; // jitter share of the Depth budget
+// Anti-flicker ellipsoid floors/caps (orbit safety, ARCH §10): sigma_z must
+// stay a decent fraction of the longest in-plane axis (a needle-thin disc
+// flickers edge-on while orbiting) and must not become a long prolate spike
+// along the normal for tiny dabs in a deep budget.
+inline constexpr float kMinSigmaZFactor = 0.20f; // sigma_z >= x * sigma_tangent (largest in-plane)
+inline constexpr float kMaxSigmaZFactor = 2.0f;  // sigma_z <= x * sigma_transverse
+inline constexpr float kMaxTangentialAspect = 2.5f; // sigma_tangent / sigma_transverse cap
+inline constexpr float kMaxCapAspect = 6.0f;        // cap-compensation aspect ceiling (solidness-scaled)
+// Hard footprint bound on the tangential VISUAL radius: a dab's semi-major
+// axis never exceeds this multiple of the brush radius. Without it, cap
+// compensation at Size 50 grows the tangent to ~225 logical px (4.5 brush
+// radii) — ellipses that spike out of the stroke at every direction wobble,
+// joint and stroke end ("splats coming out of the line").
+inline constexpr float kMaxTangentVisualFootprintFrac = 1.5f; // visualTangent <= x * brushRadius
+// Cap compensation never grows the transverse visual radius past this
+// fraction of the brush radius (the centre band stays at least the medial
+// ribbon width); extra area goes into tangential elongation instead.
+inline constexpr float kCapCompMaxTransverseFrac = 0.75f;
+// Smallest rendered dab (visual radius, logical px): tiny brushes keep a
+// visible dot instead of collapsing to sub-pixel points.
+inline constexpr float kMinVisualRadiusLogicalPx = 1.5f;
+// Tangential elongation ("solidness") ramps: elongation only pays where the
+// dabs are large AND dense (Solid-like intents); Points/Mist stay isotropic.
+inline constexpr float kElongGrainLo = 0.25f, kElongGrainHi = 0.60f;     // Fill ramp
+inline constexpr float kElongDensityLo = 0.55f, kElongDensityHi = 0.90f; // Density ramp
+// Live stamp spacing (logical px) is clamped between these fractions of the
+// brush radius and driven by the transverse visual radius in between, so
+// per-pass build-up does not vary with Fill/Size alone.
+inline constexpr float kSpacingMinFootprintFrac = 0.25f;
+inline constexpr float kSpacingMaxFootprintFrac = 0.75f;
 
 // --- Rendered (visual) splat radius vs scale --------------------------------
 // The vertex shader draws a quad of half-extent 3*sqrt(eigenvalue)
@@ -114,7 +159,10 @@ inline float visualRadiusFactor(float falloff) {
 // Footprint compensation for one disk/stroke of footprint radius `radiusPx`
 // painted with splats of scale `splatRadiusPx` (same px units): where may
 // centres go, and how big may the splats be, so the RENDERED disks reconstruct
-// the footprint instead of overshooting it?
+// the footprint instead of overshooting it? LEGACY helper (kept for the
+// ribbon-recipe gate assertions): the executor now hardness-normalizes the
+// dab sigma BEFORE fitting (brush_executor.hpp), so the overshoot branch
+// here is only reached for tiny brushes / cap compensation, not for Solid.
 //   * visual <= radius: centres sample within `sampleRadiusPx` (= radius -
 //     visual, i.e. at least one visual radius inside the footprint edge) and
 //     the splat scale is unchanged.
@@ -193,13 +241,16 @@ inline constexpr float kSdfAoMin       = 0.35f; // darkest AO (deep crevice)
 
 // --- SplatGlue dilution -----------------------------------------------------
 // Diluição (slider 0..1): how far a splat centre may sink behind the front
-// (clamp on the symmetric thickness jitter). 0 = current behaviour (shallow
-// clamp kGlueSinkRadiusFrac, splats pile up on top); 1 = deep sink
-// (kDilutionSinkMax radii) so the splats settle inside the existing mass and
-// only densify it instead of growing the silhouette. In between interpolates.
-inline constexpr float kDilutionDefault  = 0.0f; // 0 = current (stack on top)
-inline constexpr float kDilutionMax      = 1.0f; // slider 0..100 -> 0..1
-inline constexpr float kDilutionSinkMax  = 3.0f; // sink depth (radius units) at dilution 1
+// (clamp on the thickness jitter), expressed as a FRACTION OF THE DEPTH
+// BUDGET (total half-thickness), not of the dab radius — Fill must not
+// truncate the Depth budget over existing mass. 0 = shallow sink (splats
+// pile up on top); 1 = deep sink (centre may sit a full budget behind the
+// front) so the splats settle inside the existing mass and only densify it
+// instead of growing the silhouette. In between interpolates.
+inline constexpr float kDilutionDefault      = 0.0f; // 0 = current (stack on top)
+inline constexpr float kDilutionMax          = 1.0f; // slider 0..100 -> 0..1
+inline constexpr float kDilutionSinkMinFrac  = 0.10f; // sink at dilution 0 (x total half-thickness)
+inline constexpr float kDilutionSinkMaxFrac  = 1.0f;  // sink at dilution 1 (x total half-thickness)
 
 // --- Smooth brush (Suavizar) ------------------------------------------------
 // The Smooth brush rebuilds a single surface without removing or merging splats:

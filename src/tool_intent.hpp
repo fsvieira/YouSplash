@@ -18,10 +18,11 @@
 //     layers in front. A future executor (disk-vs-region candidate selection
 //     + visible-layer front) fixes this behind this struct with no UI or
 //     tool change.
-//   * PaintIntent carries the whole press-frozen footprint settings, so a
-//     future ellipsoid executor can derive stroke tangents at submit time
-//     (mask EDT gradient / drag velocity) without any interface change;
-//     today's executor emits spheres of intent-chosen scale (see kFlat).
+//   * PaintIntent carries the whole press-frozen footprint settings, so the
+//     ellipsoid executor (src/brush_executor.hpp) derives stroke tangents at
+//     submit time (mask EDT structure tensor / live stamp direction)
+//     without any interface change; it emits anisotropic ellipsoid dabs
+//     whose shape/count come from this intent alone.
 //   * ModifierIntent.depth is the ERASER carve band (fraction of splat
 //     radius behind the front) — a different intent from PaintIntent.depthPx
 //     (cloud half-thickness in Size units). Do not conflate them.

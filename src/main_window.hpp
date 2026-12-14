@@ -128,18 +128,18 @@ public:
     // inside) is sprayed into a persistent splat cloud on the camera plane
     // through the mouse (`centerPx`, device px, Y-down). Independent of any SDF
     // render path. Called per brush stamp during the drag (no canvas/commit).
+    // Live dab emission (no-glue mode): resolves the press-frozen intent through
+    // the shared brush executor (src/brush_executor.hpp) and places centres on
+    // the camera plane through the mouse. `screenTangent`/`tangentStrength`
+    // carry the smoothed stamp-to-stamp direction (device px, Y-down) for
+    // tangential elongation; zero strength = click/isotropic dab. (The former
+    // live-glue emitter emitAddMassCloud was unreachable — splatStamp is only
+    // called from the !m_glueMode branches — and was deleted; With-glue goes
+    // through the deferred DepthField commit only.)
     void emitSplatCloud(const std::vector<float> &edt, int rw, int rh, float centerDepth,
                         const QSize &sz, float camDist, const QPointF &centerPx,
-                        const toolintent::PaintIntent &intent, uint32_t seed);
-    // SplatGlue (add-mass "cola") live emission: same footprint as emitSplatCloud,
-    // but each new splat's DEPTH is snapped to a Shepard sheet built from the
-    // PRE-STROKE splats under the brush (camera plane as prior), so the mass lands
-    // at the existing surface depth instead of floating on the camera plane. Where
-    // there is no existing cloud the sheet stays on the camera plane. Append-only
-    // (never touches the existing splats).
-    void emitAddMassCloud(const std::vector<float> &edt, int rw, int rh, float centerDepth,
-                          const QSize &sz, float camDist, const QPointF &centerPx,
-                          const toolintent::PaintIntent &intent, uint32_t seed);
+                        const toolintent::PaintIntent &intent, uint32_t seed,
+                        const float screenTangent[2], float tangentStrength);
     // SplatGlue stroke lifecycle: begin captures the pre-stroke splat set (the only
     // valid snap contacts for the whole stroke, used both by the sheet and by the
     // per-pixel front query in commitSplatGlueStroke) and freezes the paint
@@ -811,6 +811,13 @@ private:
     QPointF m_lastPos;
     QPointF m_lastPixel;
     QPointF m_lastSplatPx; // SplatPaint: last stamp position (device px, Y-down)
+    // Live tangential elongation state: previous stamp position and the EMA
+    // screen-space stamp direction (device px, Y-down) + confidence. Reset at
+    // stroke press so a click starts isotropic and a drag ramps elongation in.
+    QPointF m_prevStampPx;
+    bool m_havePrevStamp = false;
+    float m_stampTangent[2] = { 0.0f, 0.0f };
+    float m_stampTangentStrength = 0.0f;
 
     // Last cursor position (device px, Y-down) and whether it was ever seen.
     QPointF m_lastCursorPx;

@@ -28,11 +28,10 @@ static int g_fail = 0;
 static SplatSeed mk(float x, float y, float z, float r, float op) {
     SplatSeed s;
     s.pos[0] = x; s.pos[1] = y; s.pos[2] = z;
-    s.radius = r;
+    s.scale[0] = s.scale[1] = s.scale[2] = r;
     s.quat[0] = 0.0f; s.quat[1] = 0.0f; s.quat[2] = 0.0f; s.quat[3] = 1.0f;
     s.rgb[0] = 1.0f; s.rgb[1] = 0.0f; s.rgb[2] = 0.0f;
     s.opacity = op;
-    s.flat = splatcfg::kFlat;
     s.relief = 0.57f; // distinctive non-zero: seed->splat passthrough must preserve it
     return s;
 }
@@ -79,7 +78,7 @@ static void testBoundsGrow() {
     const float *hi = vol.boundsMax();
     // The AABB must contain each center (with its extent).
     for (const SplatSeed &s : seeds) {
-        const float ext = std::max(s.radius, s.radius * s.flat);
+        const float ext = std::max(s.scale[0], std::max(s.scale[1], s.scale[2]));
         for (int k = 0; k < 3; ++k) {
             CHECK(lo[k] <= s.pos[k] - ext + 1e-5f, "bounds: min <= center-extent");
             CHECK(hi[k] >= s.pos[k] + ext - 1e-5f, "bounds: max >= center+extent");
@@ -166,6 +165,36 @@ static void testModifyAll() {
           "modifyAll: no-change pass returns 0 and marks nothing dirty");
 }
 
+static void testAnisotropicSeed() {
+    std::printf("--- anisotropic seed: scale[3] passes through verbatim ---\n");
+    SplatVolume vol;
+    SplatSeed sd = mk(0.3f, 0.3f, 0.3f, 0.01f, 1.0f);
+    sd.scale[0] = 0.01f; sd.scale[1] = 0.04f; sd.scale[2] = 0.002f; // elongated ellipsoid
+    CHECK(vol.emitOne(sd) == 1, "aniso: emitted");
+    bool found = false;
+    for (const auto &kv : vol.buckets())
+        for (const Splat &sp : kv.second)
+            if (sp.pos[0] == 0.3f) {
+                found = true;
+                CHECK(sp.scale[0] == 0.01f && sp.scale[1] == 0.04f && sp.scale[2] == 0.002f,
+                      "aniso: distinct per-axis scales preserved (no spherical forcing)");
+            }
+    CHECK(found, "aniso: splat stored");
+    // AABB extent uses the largest axis (0.04 here).
+    CHECK(vol.boundsValid() && vol.boundsMax()[0] >= 0.3f + 0.04f - 1e-6f &&
+              vol.boundsMin()[1] <= 0.3f - 0.04f + 1e-6f,
+          "aniso: AABB grows by max(scale[0..2])");
+    // Sub-floor axes clamp to 1e-6, never zero/negative.
+    SplatSeed tiny = mk(0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    tiny.scale[0] = tiny.scale[1] = tiny.scale[2] = 0.0f;
+    SplatVolume vol2;
+    vol2.emitOne(tiny);
+    for (const auto &kv : vol2.buckets())
+        for (const Splat &sp : kv.second)
+            CHECK(sp.scale[0] >= 1e-6f && sp.scale[1] >= 1e-6f && sp.scale[2] >= 1e-6f,
+                  "aniso: zero scales floored at 1e-6");
+}
+
 static void testPackRoundtrip() {
     std::printf("--- cell-key packing round-trips (incl. negatives) ---\n");
     const int coords[][3] = { {0, 0, 0}, {1, -1, 5}, {-100, 200, -300}, {12345, -6789, 4242} };
@@ -183,6 +212,7 @@ int main() {
     testCap();
     testDeterminism();
     testModifyAll();
+    testAnisotropicSeed();
     testPackRoundtrip();
 
     if (g_fail == 0) {

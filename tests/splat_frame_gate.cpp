@@ -39,11 +39,10 @@ static Splat mk(float px, float py, float pz, float sc, float op) {
 static SplatSeed mkSeed(float x, float y, float z, float r) {
     SplatSeed s;
     s.pos[0] = x; s.pos[1] = y; s.pos[2] = z;
-    s.radius = r;
+    s.scale[0] = s.scale[1] = s.scale[2] = r;
     s.quat[0] = s.quat[1] = s.quat[2] = 0.0f; s.quat[3] = 1.0f;
     s.rgb[0] = s.rgb[1] = s.rgb[2] = 1.0f;
     s.opacity = 1.0f;
-    s.flat = splatcfg::kFlat;
     return s;
 }
 
