@@ -84,10 +84,10 @@
 //   rgb' = rgb * neutralShade(dot(N, Lc), ao)
 //                                       // shared Neutral formula (see
 //                                       // splat_shading.hpp / splatcfg::kNeutral*):
-//                                       // wrap diffuse + ambient, attenuated AO,
-//                                       // no fresnel/pow modelling curve; then
+//                                       // wrap + ambient, attenuated AO,
+//                                       // no pow modelling curve; then
 //                                       // putShDc clamps to [0,1]
-// The relief dome and the fresnel term are dropped (not representable
+// The relief dome is dropped (not representable
 // per-splat; centre-normal approximation); the current render mode is
 // ignored (always the neutral formula). Colour is computed BEFORE
 // Rz(180 deg) with the model-space light, so it is rotation-invariant;
@@ -108,7 +108,7 @@
 // kEdgeBandMin/Max below are the SHADER band (splat.frag:40), not
 // splatcfg::kEdgeSoftMin/Max (the emission-time falloff range).
 //
-// Accepted losses: relief dome, fresnel, cast shadows (never existed in
+// Accepted losses: relief dome, cast shadows (never existed in
 // YouSplash), and `falloff`/`ao`/`relief` as PLY properties (not written).
 
 namespace plyexport {

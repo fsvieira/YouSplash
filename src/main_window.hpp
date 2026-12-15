@@ -24,13 +24,12 @@
 
 class TriangleWindow;
 
-// Shading mode pushed to the shaders (params.w): 0 = diffuse with splat color,
-// 1 = matcap tinted by the splat color, 2 = matcap without color, 3 = unlit
-// (raw albedo, no lighting), 4 = neutral (fixed mid/solar reference shade for
-// judging final colour; Light slider has no effect). Values 0..3 are persisted
-// as-is in existing projects; Neutral is appended so old files load unchanged
-// (a project saved in Neutral is rejected by older builds, strict validation).
-enum class RenderMode { Splat, MatCapColor, MatCapNoColor, Unlit, Neutral };
+// Shading mode pushed to the shaders (params.w): 0 = matcap tinted by the
+// splat color, 1 = matcap without color, 2 = unlit (raw albedo, no
+// lighting), 3 = neutral (fixed mid/solar reference shade for judging final
+// colour). MatCaps validate structure/depth; Neutral validates final
+// colour; Unlit shows the exact albedo. No Light slider exists.
+enum class RenderMode { MatCapColor = 0, MatCapNoColor = 1, Unlit = 2, Neutral = 3 };
 
 // Legacy transform-gizmo mode (unused after the Select tool was removed; kept so
 // the screen-space gizmo geometry helpers stay well-formed).
@@ -73,8 +72,7 @@ struct ProjectSettings {
     float smoothFill = 0.0f;
     float eraseStrength = splatcfg::kEraseStrengthDefault;
     float eraseDepth = splatcfg::kEraseDepthDefault;
-    int renderMode = 0; // RenderMode
-    float lightStrength = splatcfg::kLightStrengthDefault; // Light slider 0..1 (view setting)
+    int renderMode = int(RenderMode::MatCapColor); // RenderMode (new-project default)
     bool overlayOn = false;
     float overlayColor[3] = {1.0f, 1.0f, 1.0f};
     float overlayAlpha = 0.5f;
@@ -277,12 +275,9 @@ public:
     // the arm's-length reference (kRefCamDist) otherwise.
     float paintDepth() const;
 
-    // Select the shading mode: splat, tinted matcap or uncolored matcap.
+    // Select the shading mode: tinted/uncolored matcap, unlit or neutral.
     void setRenderMode(RenderMode m) { m_renderMode = m; }
     RenderMode renderMode() const { return m_renderMode; }
-    // Light strength (0..1): diffuse/MatCap-color preview contrast only.
-    void setLightStrength(float s) { m_lightStrength = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s); }
-    float lightStrength() const { return m_lightStrength; }
 
     // Fullscreen contrast overlay (drawn over the scene).
     void setOverlay(bool on) { m_overlayOn = on; }
@@ -508,9 +503,8 @@ private:
     float m_planeD = 0.0f;
     float m_paintDepth = 3.0f;
 
-    // Shading mode (0 splat, 1 tinted matcap, 2 uncolored matcap).
-    RenderMode m_renderMode = RenderMode::Splat;
-    float m_lightStrength = splatcfg::kLightStrengthDefault;
+    // Shading mode (0 tinted matcap, 1 uncolored matcap, 2 unlit, 3 neutral).
+    RenderMode m_renderMode = RenderMode::MatCapColor;
 
     // Contrast overlay state.
     bool m_overlayOn = false;
@@ -608,7 +602,6 @@ public:
     float splatGlueStrength() const { return m_splatGlueStrength; }
     float splatDilution() const { return m_splatDilution; }
     RenderMode renderMode() const;
-    float lightStrength() const;
     bool overlayOn() const;
     QVector3D overlayColor() const;
     float overlayAlpha() const;
@@ -665,8 +658,6 @@ public:
 
     // Render shading mode.
     void setRenderMode(RenderMode m);
-    // Light strength (0..1) for Diffuse / MatCap color preview.
-    void setLightStrength(float s);
 
     // Contrast overlay controls (delegated to the renderer).
     void setOverlay(bool on);

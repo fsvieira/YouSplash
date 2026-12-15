@@ -431,12 +431,13 @@ ContextPanel::ContextPanel(QWidget *parent)
     auto *renderGroup = new QButtonGroup(m_renderSection);
     m_renderGroup = renderGroup;
     renderGroup->setExclusive(true);
+    // Order: Neutral (validate final colour), MatCaps (validate
+    // structure/depth), No light (exact albedo). Default: MatCap color.
     const struct { const char *icon; const char *tip; RenderMode mode; } renderModes[] = {
-        {":/icons/render_splat.svg",           "Diffuse",           RenderMode::Splat},
+        {":/icons/render_neutral.svg",         "Neutral light",     RenderMode::Neutral},
         {":/icons/render_matcap.svg",          "MatCap color",       RenderMode::MatCapColor},
         {":/icons/render_matcap_nocolor.svg",  "MatCap no color",   RenderMode::MatCapNoColor},
         {":/icons/render_splat.svg",           "No light",          RenderMode::Unlit},
-        {":/icons/render_neutral.svg",         "Neutral light",     RenderMode::Neutral},
     };
     auto *renderRow = new QHBoxLayout;
     for (const auto &m : renderModes) {
@@ -449,7 +450,6 @@ ContextPanel::ContextPanel(QWidget *parent)
         renderGroup->addButton(btn, static_cast<int>(m.mode));
         connect(btn, &QToolButton::clicked, this, [this, m] {
             emit renderModeChanged(m.mode);
-            updateLightSliderEnabled(m.mode);
         });
         renderRow->addWidget(btn);
         m_renderButtons.append(btn);
@@ -457,24 +457,8 @@ ContextPanel::ContextPanel(QWidget *parent)
     }
     renderRow->addStretch();
     content->addLayout(renderRow);
-    if (QAbstractButton *b = renderGroup->button(static_cast<int>(RenderMode::Splat)))
+    if (QAbstractButton *b = renderGroup->button(static_cast<int>(RenderMode::MatCapColor)))
         b->setChecked(true);
-
-    // Light strength (0..100% -> 0..1): diffuse floor / MatCap-color contrast.
-    // No effect in MatCap-no-color, No light or Neutral light (slider disabled).
-    m_lightSlider = new SliderRow(m_renderSection);
-    m_lightSlider->setLabel(tr("Light"));
-    m_lightSlider->setRange(0, 100);
-    m_lightSlider->setSuffix(QStringLiteral("%"));
-    m_lightSlider->setValue(int(std::lround(splatcfg::kLightStrengthDefault * 100.0f)));
-    m_lightSlider->setToolTip(tr(
-        "Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). "
-        "Neutral light is a fixed mid/solar reference and is not affected by this slider. "
-        "No light always shows the true colour."));
-    connect(m_lightSlider, &SliderRow::valueChanged, this, [this](int v) {
-        emit lightStrengthChanged(v / 100.0f); // 0..100 -> 0..1
-    });
-    content->addWidget(m_lightSlider);
 
     m_overlayCheck = new QCheckBox(tr("Overlay on"), m_renderSection);
     connect(m_overlayCheck, &QCheckBox::toggled, this, &ContextPanel::overlayToggled);
@@ -615,8 +599,6 @@ void ContextPanel::applySettings(const ProjectSettings &s)
         m_overlayCheck->setChecked(s.overlayOn);
     }
     setSlider(m_overlayAlphaSlider, pct(s.overlayAlpha));
-    setSlider(m_lightSlider, pct(s.lightStrength));
-    updateLightSliderEnabled(RenderMode(s.renderMode));
     if (m_bgGroup) {
         const QSignalBlocker blocker(m_bgGroup);
         if (m_bgWhiteBtn)
@@ -628,12 +610,6 @@ void ContextPanel::applySettings(const ProjectSettings &s)
     // Loaded values are the source of truth; no preset button stays selected.
     m_applyingPreset = false;
     clearPresetSelection();
-}
-
-void ContextPanel::updateLightSliderEnabled(RenderMode mode)
-{
-    if (m_lightSlider)
-        m_lightSlider->setEnabled(mode == RenderMode::Splat || mode == RenderMode::MatCapColor);
 }
 
 void ContextPanel::clearPresetSelection()
@@ -712,11 +688,6 @@ void ContextPanel::retranslateUi()
     m_eraseDepthSlider->setLabel(tr("Depth"));
     m_eraseDepthSlider->setToolTip(tr("Eraser depth along the view (0 = surface only; 100 = up to ~R inward)."));
     m_overlayAlphaSlider->setLabel(tr("Alpha"));
-    m_lightSlider->setLabel(tr("Light"));
-    m_lightSlider->setToolTip(tr(
-        "Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). "
-        "Neutral light is a fixed mid/solar reference and is not affected by this slider. "
-        "No light always shows the true colour."));
 
     // Render mode button tooltips.
     for (int i = 0; i < m_renderButtons.size(); ++i) {

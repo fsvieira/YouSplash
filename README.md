@@ -163,12 +163,12 @@ Português** (labels below are the Portuguese ones).
   **⌖** off on the active layer to glue onto another layer's surface.
 - **Style presets** (**Pontos / Névoa / Aguarela / Sólido**) — apply a
   combination of the sliders above.
-- **Renderização + Overlay** — render modes **Difuso / MatCap cor / MatCap sem
-  cor / Sem luz / Luz neutra** (icon buttons; Luz neutra is a fixed mid/solar
-  reference for judging final colour); **Luz** (Light, 0–100%, default 70% —
-  modelling-light contrast for Difuso and MatCap cor only; Sem luz always
-  shows the true colour, MatCap sem cor and Luz neutra ignore it, so the
-  slider is disabled in those modes); **Overlay ligado** with color and alpha;
+- **Renderização + Overlay** — render modes **Luz neutra / MatCap cor /
+  MatCap sem cor / Sem luz** (icon buttons, default MatCap cor): Luz neutra
+  is a fixed mid/solar reference for validating the final colour, the
+  MatCaps validate structure/depth (with/without colour), and Sem luz
+  always shows the true colour. There is no Light slider — every mode uses
+  fixed shading constants; **Overlay ligado** with color and alpha;
   **Fundo** — **Preto / Branco** (white makes the splat translucency visible).
 
 ## Tests (gates)

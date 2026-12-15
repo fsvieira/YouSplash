@@ -1347,37 +1347,33 @@ void PlaneRenderer::drawSplats(VkCommandBuffer cb)
                            makeProjection(sz, camDist, sceneRadius(), m_window->frameOffsetLen()) *
                            makeView(camDist) * m_window->modelMatrix();
 
-    // Model-space light + view directions. The model matrix is rigid (rotation +
-    // translation), so dot products equal the world-space ones the ray-march uses;
-    // the splat normal is stored in model space. viewport.zw + params2.z carry the
-    // model-space view direction so the fragment shader can do the fresnel term.
+    // Model-space light direction. The model matrix is rigid (rotation +
+    // translation), so dot products equal the world-space ones the ray-march
+    // uses; the splat normal is stored in model space.
     const QMatrix4x4 modelInv = m_window->modelMatrix().inverted();
     const QVector3D Lw = QVector3D(0.4f, 0.5f, 0.8f).normalized();
     const QVector3D Lm = modelInv.mapVector(Lw);
     const QVector3D Lmodel =
         Lm.lengthSquared() > 1e-8f ? Lm.normalized() : QVector3D(0.0f, 0.0f, 1.0f);
-    const QVector3D Vm = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
-    const QVector3D Vmodel =
-        Vm.lengthSquared() > 1e-8f ? Vm.normalized() : QVector3D(0.0f, 0.0f, 1.0f);
 
     struct GfxPush {
         float mvp[16];
-        float viewport[4]; // xy = framebuffer size (px); zw = V_model.xy
+        float viewport[4]; // xy = framebuffer size (px); zw = unused
         float params[4];   // xyz = L_model, w = render mode
-        float params2[4];  // x = light strength, y = ao strength, z = V_model.z, w = unused
+        float params2[4];  // x = unused, y = ao strength, z = unused, w = unused
     } pc;
     std::memcpy(pc.mvp, mvp.constData(), sizeof(pc.mvp));
     pc.viewport[0] = float(sz.width());
     pc.viewport[1] = float(sz.height());
-    pc.viewport[2] = float(Vmodel.x());
-    pc.viewport[3] = float(Vmodel.y());
+    pc.viewport[2] = 0.0f; // unused
+    pc.viewport[3] = 0.0f; // unused
     pc.params[0] = float(Lmodel.x());
     pc.params[1] = float(Lmodel.y());
     pc.params[2] = float(Lmodel.z());
     pc.params[3] = float(m_renderMode);
-    pc.params2[0] = m_lightStrength; // Light slider 0..1 (diffuse/MatCap-color only; see splat.frag)
+    pc.params2[0] = 0.0f; // unused (no Light slider)
     pc.params2[1] = splatcfg::kAoStrength;
-    pc.params2[2] = float(Vmodel.z());
+    pc.params2[2] = 0.0f; // unused
     pc.params2[3] = 0.0f;
 
     m_devFuncs->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_splatPipeline);
@@ -4252,8 +4248,7 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
     if (settings.tool < 0 || settings.tool > int(Tool::Erase) || settings.renderMode < 0 ||
         settings.renderMode > int(RenderMode::Neutral) || settings.tip < 0 ||
         settings.tip > int(sdf::BrushTip::Sphere) || settings.glueKind < 0 ||
-        settings.glueKind > int(GlueKind::Film) || !std::isfinite(settings.lightStrength) ||
-        settings.lightStrength < 0.0f || settings.lightStrength > 1.0f)
+        settings.glueKind > int(GlueKind::Film))
         return false;
 
     m_applyingProject = true;
@@ -4308,7 +4303,6 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
         setEraseDepth(settings.eraseDepth);
 
         setRenderMode(RenderMode(settings.renderMode));
-        setLightStrength(settings.lightStrength);
         setOverlay(settings.overlayOn);
         setOverlayColor(QColor::fromRgbF(settings.overlayColor[0], settings.overlayColor[1],
                                          settings.overlayColor[2]));
@@ -4689,20 +4683,7 @@ void TriangleWindow::setRenderMode(RenderMode m)
 
 RenderMode TriangleWindow::renderMode() const
 {
-    return m_renderer ? m_renderer->renderMode() : RenderMode::Splat;
-}
-
-void TriangleWindow::setLightStrength(float s)
-{
-    if (m_renderer)
-        m_renderer->setLightStrength(s);
-    markProjectDirty();
-    requestRepaint();
-}
-
-float TriangleWindow::lightStrength() const
-{
-    return m_renderer ? m_renderer->lightStrength() : splatcfg::kLightStrengthDefault;
+    return m_renderer ? m_renderer->renderMode() : RenderMode::MatCapColor;
 }
 
 void TriangleWindow::setOverlay(bool on)

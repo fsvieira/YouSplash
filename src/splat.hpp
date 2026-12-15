@@ -30,7 +30,7 @@ struct Splat {
     float rgb[3];    // diffuse color, linear 0..1
     float opacity;   // 0..1
     float falloff;   // edge softness s in [0,1] (Dureza, baked per splat)
-    float normal[3]; // model-space surface normal (unit), for diffuse+fresnel
+    float normal[3]; // model-space surface normal (unit), for matcap/neutral shading
     float ao;        // baked ambient occlusion in [0,1] (1 = open, low = crevice)
     float relief;    // baked per-splat normal-dome amount in [0,1] (Relevo, offset 19)
 };

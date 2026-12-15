@@ -122,7 +122,6 @@ QByteArray buildProjectMetadataJson(const TriangleWindow &window, const ProjectD
     root[QStringLiteral("erase")] = erase;
 
     root[QStringLiteral("renderMode")] = int(window.renderMode());
-    root[QStringLiteral("lightStrength")] = double(window.lightStrength());
     QJsonObject overlay;
     overlay[QStringLiteral("on")] = window.overlayOn();
     const QVector3D oc = window.overlayColor();
@@ -351,17 +350,9 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
         return fail("tool settings are out of range");
 
     if (!getNumber(QStringLiteral("renderMode"), num) || !isIntegral(num) ||
-        !inRange(num, 0, 4))
+        !inRange(num, 0, 3))
         return fail("render mode is out of range");
     s.renderMode = int(num);
-
-    // Optional key (old files predate the Light slider): absent -> default;
-    // present but non-finite/out of [0,1] -> hard failure (strict load).
-    if (root.contains(QStringLiteral("lightStrength"))) {
-        if (!getNumber(QStringLiteral("lightStrength"), num) || !inRange(num, 0, 1))
-            return fail("light strength is out of range");
-        s.lightStrength = float(num);
-    }
 
     const QJsonValue overlayVal = root.value(QStringLiteral("overlay"));
     if (!overlayVal.isObject())
@@ -475,8 +466,6 @@ int main(int argc, char *argv[])
                      window, &TriangleWindow::setGlueKind);
     QObject::connect(contextPanel, &ContextPanel::renderModeChanged,
                      window, &TriangleWindow::setRenderMode);
-    QObject::connect(contextPanel, &ContextPanel::lightStrengthChanged,
-                     window, &TriangleWindow::setLightStrength);
     QObject::connect(contextPanel, &ContextPanel::overlayToggled,
                      window, &TriangleWindow::setOverlay);
     QObject::connect(contextPanel, &ContextPanel::overlayColorChanged,

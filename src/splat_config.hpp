@@ -258,13 +258,13 @@ inline constexpr int   kNormalFullNeighborCount = 8; // neighbors for full confi
 // slider never re-shades already-painted splats. `kAoStrength` (in params2.y)
 // scales the AO application, so a strength of 0 ignores the baked AO entirely.
 //
-// Preview shading is hue-preserving: every coloured mode is `albedo * shade`
-// with a single scalar shade clamped to [0,1] (see src/splat_shading.hpp;
-// GLSL mirror in shaders/splat.frag -- keep in sync). The Light slider
-// (params2.x, 0..1) drives only the diffuse floor and the MatCap-color
-// contrast; it does not affect Unlit, MatCap-no-color or Neutral (fixed
-// mid/solar reference shade, shared with the optional PLY bake for unlit
-// viewers; see kNeutral* below).
+// Preview shading has four modes (RenderMode): MatCap color and MatCap
+// no-color validate structure/depth, Neutral is a fixed mid/solar reference
+// for judging final colour (shared with the optional PLY bake for unlit
+// viewers; see kNeutral* below), and Unlit shows the raw albedo. There is
+// no Light slider: every mode uses fixed constants. Coloured modes are
+// hue-preserving (`albedo * shade`, scalar shade clamped to [0,1]; see
+// src/splat_shading.hpp, GLSL mirror in shaders/splat.frag -- keep in sync).
 inline constexpr float kReliefDefault = 0.25f; // Relevo default (dab dome); also the SplatSeed default
 inline constexpr float kReliefMax     = 1.0f;  // Relevo slider upper bound
 
@@ -280,16 +280,11 @@ inline constexpr float kNeutralAoStrength = 0.30f; // AO attenuation inside neut
 
 // Preview-only tunables (GLSL mirror in shaders/splat.frag -- keep in sync;
 // CPU mirror + gate in src/splat_shading.hpp / tests/splat_shading_gate.cpp).
-inline constexpr float kLightStrengthDefault = 0.70f; // Light slider default (70%)
-inline constexpr float kDiffuseFloorSoft     = 0.55f; // diffuse floor at Light = 0
-inline constexpr float kDiffuseFloorHard     = 0.08f; // diffuse floor at Light = 1
-inline constexpr float kDiffusePow           = 1.30f; // contrast curve on max(dot(N,L),0)
-inline constexpr float kAoPreviewPow         = 1.25f; // exponent on already strength-mixed AO (preview)
-inline constexpr float kDiffuseRim           = 0.10f; // fresnel raises the scalar shade (not additive white)
-inline constexpr float kMatcapFloorSoft      = 0.45f; // MatCap-color base floor at Light = 0
-inline constexpr float kMatcapFloorHard      = 0.22f; // MatCap-color base floor at Light = 1
-inline constexpr float kSheenMin             = 0.02f; // tinted sheen amplitude at Light = 0
-inline constexpr float kSheenMax             = 0.15f; // tinted sheen amplitude at Light = 1
+// Fixed MatCap-color shade (structure validation): the floor/sheen below are
+// the former Light=70% defaults (floor 0.45+(0.22-0.45)*0.70=0.289, sheen
+// 0.02+(0.15-0.02)*0.70=0.111), preserved when the Light slider was removed.
+inline constexpr float kMatcapColorFloor = 0.289f; // MatCap-color base floor at m = 0
+inline constexpr float kMatcapSheen      = 0.111f; // MatCap-color sheen amplitude at m = 1
 
 // Glue contact tolerance (device px): a sample/contact at screen distance
 // <= brushTolPx from a projected splat counts as covering it (the front

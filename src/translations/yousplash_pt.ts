@@ -274,10 +274,6 @@
         <translation>Renderização + Overlay</translation>
     </message>
     <message>
-        <source>Diffuse</source>
-        <translation>Difuso</translation>
-    </message>
-    <message>
         <source>MatCap color</source>
         <translation>MatCap cor</translation>
     </message>
@@ -292,14 +288,6 @@
     <message>
         <source>Neutral light</source>
         <translation>Luz neutra</translation>
-    </message>
-    <message>
-        <source>Light</source>
-        <translation>Luz</translation>
-    </message>
-    <message>
-        <source>Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). Neutral light is a fixed mid/solar reference and is not affected by this slider. No light always shows the true colour.</source>
-        <translation>Força da luz de modelação para Difuso e MatCap cor (0 = suave, 100 = alto contraste). Luz neutra é uma referência fixa média/solar e não é afetada por este controlo. Sem luz mostra sempre a cor verdadeira.</translation>
     </message>
     <message>
         <source>Overlay on</source>

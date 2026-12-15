@@ -24,9 +24,9 @@ layout(std430, binding = 1) readonly buffer SortIndex {
 
 layout(push_constant) uniform PC {
     mat4 mvp;          // projView * model
-    vec4 viewport;     // xy = framebuffer size (px); zw = model-space view dir (x,y)
+    vec4 viewport;     // xy = framebuffer size (px); zw = unused
     vec4 params;       // xyz = model-space light dir, w = render mode (0..3)
-    vec4 params2;      // x = unused (relief is baked per splat), y = ao strength, z = view dir z, w = unused
+    vec4 params2;      // x = unused, y = ao strength, z = unused, w = unused
 };
 
 layout(location = 0) out vec2  outQuad;      // -1..1 quad coords
