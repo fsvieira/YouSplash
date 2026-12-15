@@ -262,12 +262,21 @@ inline constexpr int   kNormalFullNeighborCount = 8; // neighbors for full confi
 // with a single scalar shade clamped to [0,1] (see src/splat_shading.hpp;
 // GLSL mirror in shaders/splat.frag -- keep in sync). The Light slider
 // (params2.x, 0..1) drives only the diffuse floor and the MatCap-color
-// contrast; it does not affect Unlit or MatCap-no-color. `kAmbient` is the
-// canonical core of the optional PLY export bake ONLY (src/ply_export.cpp) --
-// it is NOT the preview diffuse term any more.
+// contrast; it does not affect Unlit, MatCap-no-color or Neutral (fixed
+// mid/solar reference shade, shared with the optional PLY bake for unlit
+// viewers; see kNeutral* below).
 inline constexpr float kReliefDefault = 0.25f; // Relevo default (dab dome); also the SplatSeed default
 inline constexpr float kReliefMax     = 1.0f;  // Relevo slider upper bound
-inline constexpr float kAmbient       = 0.35f; // PLY-bake core only (not preview shading)
+
+// Neutral (final-colour) reference shade, shared by the Neutral preview mode
+// and the optional PLY bake (src/ply_export.cpp). NOT modelling contrast:
+// a wrap diffuse with a high ambient floor and heavily attenuated AO, so
+// albedo reads close to how an external engine with lighting would show it.
+// Calibration (AO = 1): aligned -> 1.00, frontal identity-orbit ndl ~= 0.78
+// -> ~= 0.91, perpendicular -> ~= 0.59, opposed -> kNeutralAmbient (0.45).
+inline constexpr float kNeutralAmbient   = 0.45f; // shade floor (ndl = -1)
+inline constexpr float kNeutralWrap      = 0.35f; // wrap softening of dot(N,L)
+inline constexpr float kNeutralAoStrength = 0.30f; // AO attenuation inside neutralShade
 
 // Preview-only tunables (GLSL mirror in shaders/splat.frag -- keep in sync;
 // CPU mirror + gate in src/splat_shading.hpp / tests/splat_shading_gate.cpp).

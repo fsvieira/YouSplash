@@ -5,7 +5,9 @@
 //   * both scalar shades stay in [0,1] over a grid sweep and are monotonic
 //     in ndl/ao (diffuse) and m/ao (MatCap color);
 //   * hue preservation: albedo*shade never exceeds the albedo per channel
-//     and channel ratios are unchanged (no additive white/grey);
+//     and channel ratios are unchanged (no additive white/grey), incl. Neutral;
+//   * neutral anchors (1 / 0.91 frontal / 0.593 perpendicular / 0.45 opposed),
+//     [0,1] sweep, monotonicity in ndl/ao and attenuated AO;
 //   * out-of-range light strength is clamped.
 //
 // Pass criteria (exit 0).
@@ -121,7 +123,8 @@ static void testHuePreservation() {
                 for (int j = 0; j <= 5; ++j) {
                     const float ao = float(j) * 0.2f;
                     const float shades[] = { splatshading::diffuseShade(ndl, ao, 0.9f, s),
-                                             splatshading::matcapColorShade(m, ao, s) };
+                                             splatshading::matcapColorShade(m, ao, s),
+                                             splatshading::neutralShade(ndl, ao) };
                     for (float shade : shades) {
                         CHECK(shade >= 0.0f && shade <= 1.0f, "hue: shade in [0,1]");
                         for (int c = 0; c < 3; ++c) {
@@ -168,7 +171,56 @@ static void testClamping() {
           "matcap shade clamps strength high");
     // Constant anchors (pin the shared tunables the GLSL literals mirror).
     CHECK(near(splatcfg::kLightStrengthDefault, 0.70f), "kLightStrengthDefault = 0.70");
-    CHECK(near(splatcfg::kAmbient, 0.35f), "kAmbient (PLY bake only) unchanged = 0.35");
+    CHECK(near(splatcfg::kNeutralAmbient, 0.45f), "kNeutralAmbient = 0.45");
+    CHECK(near(splatcfg::kNeutralWrap, 0.35f), "kNeutralWrap = 0.35");
+    CHECK(near(splatcfg::kNeutralAoStrength, 0.30f), "kNeutralAoStrength = 0.30");
+}
+
+static void testNeutral() {
+    std::printf("--- neutral: anchors, sweep, monotonicity, attenuated AO ---\n");
+    CHECK(near(splatshading::neutralShade(1.0f, 1.0f), 1.0f, 1e-3f), "neutral lit = 1");
+    CHECK(near(splatshading::neutralShade(-1.0f, 1.0f), 0.45f, 1e-3f), "neutral opposed = 0.45");
+    CHECK(near(splatshading::neutralShade(0.0f, 1.0f), 0.593f, 1e-3f),
+          "neutral perpendicular ~= 0.593");
+    CHECK(near(splatshading::neutralShade(0.7807f, 1.0f), 0.91f, 1e-3f),
+          "neutral frontal (ndl=0.7807) ~= 0.91");
+    // Green (0,255,0) frontal at AO=1 lands ~232 (255 * ~0.91), never the
+    // modelling diffuse floor.
+    CHECK(splatshading::neutralShade(0.7807f, 1.0f) * 255.0f > 230.0f &&
+              splatshading::neutralShade(0.7807f, 1.0f) * 255.0f < 240.0f,
+          "neutral frontal green ~232");
+    // Sweep: range + monotonic in ndl and in AO.
+    for (int i = 0; i <= 20; ++i) {
+        const float ndl = -1.0f + float(i) * 0.1f;
+        for (int j = 0; j <= 10; ++j) {
+            const float v = splatshading::neutralShade(ndl, float(j) * 0.1f);
+            CHECK(v >= 0.0f && v <= 1.0f, "neutral shade in [0,1]");
+        }
+    }
+    float prev = -1.0f;
+    for (int i = 0; i <= 40; ++i) {
+        const float v = splatshading::neutralShade(-1.0f + float(i) * 0.05f, 1.0f);
+        CHECK(v >= prev - 1e-6f, "neutral monotonic in ndl");
+        prev = v;
+    }
+    prev = -1.0f;
+    for (int j = 0; j <= 10; ++j) {
+        const float v = splatshading::neutralShade(0.0f, float(j) * 0.1f);
+        CHECK(v >= prev - 1e-6f, "neutral monotonic in ao");
+        prev = v;
+    }
+    // AO is attenuated (mix(1, ao, 0.30)): at ao=0.42 the shade stays well
+    // above the unattenuated (ao=1-scaled) value.
+    const float attenuated = splatshading::neutralShade(0.0f, 0.42f);
+    const float unattenuated = splatshading::neutralShade(0.0f, 1.0f) * 0.42f;
+    CHECK(attenuated > unattenuated, "neutral AO attenuated (0.42 > unattenuated)");
+    CHECK(attenuated < splatshading::neutralShade(0.0f, 1.0f), "neutral AO still darkens");
+    // Out-of-range inputs clamp like the other shades.
+    CHECK(near(splatshading::neutralShade(2.0f, 2.0f), splatshading::neutralShade(1.0f, 1.0f)),
+          "neutral clamps high inputs");
+    CHECK(near(splatshading::neutralShade(-2.0f, -1.0f),
+               splatshading::neutralShade(-1.0f, 0.0f)),
+          "neutral clamps low inputs");
 }
 
 int main() {
@@ -176,6 +228,7 @@ int main() {
     testGridAndMonotonic();
     testHuePreservation();
     testClamping();
+    testNeutral();
 
     if (g_fail == 0) {
         std::printf("splat_shading_gate: PASS\n");

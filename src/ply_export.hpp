@@ -70,22 +70,26 @@
 //                 near-zero quat becomes the rotated identity (still qz180),
 //                 not the unrotated identity.
 //
-// Baked shading (only if PlyExportOptions::bakeShading): YouSplash has no
-// shadow map/toggle; its apparent shadows are per-pixel diffuse + baked AO
-// + relief dome + fresnel in shaders/splat.frag, and external splat
-// editors render Gaussians unlit, so the shading is baked into f_dc:
+// Official export is RAW by default (bakeShading = false): pure colour +
+// normals, so an external engine/viewer with lighting applies its light
+// exactly once. Baked shading is an extra for unlit 3DGS viewers (which
+// render Gaussians without lighting), only if bakeShading is enabled:
 //   Lc   = normalize(kCanonicalLight)   // YouSplash MODEL space, canonical
 //                                       // (identity-orbit) light; deliberately
 //                                       // independent of the current orbit
 //   N    = normalize(normal)            // degenerate -> (0,0,1), mirroring
 //                                       // the fallback in splat.vert:116-118
-//   diff = kAmbient + (1-kAmbient) * max(dot(N, Lc), 0)
-//                                       // kAmbient = splatcfg::kAmbient (0.35)
 //   ao   = mix(1, clamp(ao_splat,0,1), splatcfg::kAoStrength)
-//   rgb' = rgb * diff * ao              // then putShDc clamps to [0,1]
+//                                       // already strength-mixed AO input
+//   rgb' = rgb * neutralShade(dot(N, Lc), ao)
+//                                       // shared Neutral formula (see
+//                                       // splat_shading.hpp / splatcfg::kNeutral*):
+//                                       // wrap diffuse + ambient, attenuated AO,
+//                                       // no fresnel/pow modelling curve; then
+//                                       // putShDc clamps to [0,1]
 // The relief dome and the fresnel term are dropped (not representable
 // per-splat; centre-normal approximation); the current render mode is
-// ignored (always the diffuse formula). Colour is computed BEFORE
+// ignored (always the neutral formula). Colour is computed BEFORE
 // Rz(180 deg) with the model-space light, so it is rotation-invariant;
 // never bake the pre-rotation normal against the unrotated light after
 // step (c). Cast (object-to-object) shadows cannot be produced from
@@ -135,10 +139,11 @@ inline constexpr double kEdgeBandMax = 0.90;
 // sqrt(2 * ln 2): Gaussian half-maximum radius in sigmas.
 inline constexpr double kGaussianHalfMaxSigma = 1.1774100225154747;
 
-// Export-session options (both default on; never persisted in the project
-// or in ProjectSettings). Rz(180 deg) is always applied regardless.
+// Export-session options (bake defaults off = raw colour for engines with
+// lighting; profile compensation defaults on; never persisted in the
+// project or in ProjectSettings). Rz(180 deg) is always applied regardless.
 struct PlyExportOptions {
-    bool bakeShading = true;
+    bool bakeShading = false;
     bool compensateProfile = true;
 };
 

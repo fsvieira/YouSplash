@@ -3,7 +3,8 @@
 // Forward splat shading. One fragment per covered pixel of the EWA quad. The
 // per-pixel normal is the splat's surface normal perturbed by a subtle radial
 // "dome" in its tangent plane (Rellevo slider), then the render mode is applied
-// analytically (0 diffuse+fresnel, 1 matcap tinted, 2 matcap gray, 3 unlit).
+// analytically (0 diffuse+fresnel, 1 matcap tinted, 2 matcap gray, 3 unlit,
+// 4 neutral fixed reference).
 // Lighting is done in MODEL space: `params.xyz` is the model-space light dir
 // (CPU pre-transforms the world light by mat3(modelInv)); the dot is
 // rotation-invariant so diffuse/matcap match the ray-marched SDF. The view dir
@@ -61,7 +62,16 @@ void main() {
     vec3 albedo = inColor;
 
     vec3 lit;
-    if (mode > 2.5) {
+    if (mode > 3.5) {
+        // Neutral light: fixed mid/solar reference (wrap + ambient, attenuated
+        // AO, no fresnel/pow modelling curve); Light slider has no effect.
+        // Mirror of splatshading::neutralShade (src/splat_shading.hpp);
+        // constants mirror splatcfg kNeutralAmbient/Wrap/AoStrength.
+        // Must stay before the unlit branch (mode > 2.5 would swallow it).
+        float wrap = clamp((dot(Np, L) + 0.35) / 1.35, 0.0, 1.0);
+        float shade = clamp((0.45 + 0.55 * wrap) * mix(1.0, ao, 0.30), 0.0, 1.0);
+        lit = albedo * shade;
+    } else if (mode > 2.5) {
         lit = albedo; // Unlit
     } else if (mode > 1.5) {
         // MatCap without color: analytic sphere shading, gray.

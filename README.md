@@ -129,9 +129,11 @@ Português** (labels below are the Portuguese ones).
   leaves the current project untouched).
 - **Ficheiro → Exportar PLY…** — export the visible layers' splats as a
   binary 3DGS PLY for external viewers; hidden layers are excluded and the
-  project file is untouched. An options dialog (both on by default) can bake
-  shading/AO into the colour and compensate the splat alpha profile; the
-  SuperSplat PLY orientation (−Y up) is applied automatically.
+  project file is untouched. By default the colour is exported raw (pure
+  colour + normals, for engines that apply their own lighting); an options
+  dialog can bake neutral shading/AO into the colour for unlit viewers and
+  compensate the splat alpha profile (on by default); the SuperSplat PLY
+  orientation (−Y up) is applied automatically.
 - **Right mouse button** — orbit the view (yaw/pitch) **around the global 3D
   cursor**. **Shift + right-drag** pans the view. There is no free-fly / FPS
   camera mode. Dragging the orientation gizmo (top-right corner) also orbits.
@@ -162,10 +164,11 @@ Português** (labels below are the Portuguese ones).
 - **Style presets** (**Pontos / Névoa / Aguarela / Sólido**) — apply a
   combination of the sliders above.
 - **Renderização + Overlay** — render modes **Difuso / MatCap cor / MatCap sem
-  cor / Sem luz** (icon buttons); **Luz** (Light, 0–100%, default 70% —
+  cor / Sem luz / Luz neutra** (icon buttons; Luz neutra is a fixed mid/solar
+  reference for judging final colour); **Luz** (Light, 0–100%, default 70% —
   modelling-light contrast for Difuso and MatCap cor only; Sem luz always
-  shows the true colour and MatCap sem cor ignores it, so the slider is
-  disabled in those two modes); **Overlay ligado** with color and alpha;
+  shows the true colour, MatCap sem cor and Luz neutra ignore it, so the
+  slider is disabled in those modes); **Overlay ligado** with color and alpha;
   **Fundo** — **Preto / Branco** (white makes the splat translucency visible).
 
 ## Tests (gates)

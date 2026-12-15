@@ -351,7 +351,7 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
         return fail("tool settings are out of range");
 
     if (!getNumber(QStringLiteral("renderMode"), num) || !isIntegral(num) ||
-        !inRange(num, 0, 3))
+        !inRange(num, 0, 4))
         return fail("render mode is out of range");
     s.renderMode = int(num);
 
@@ -646,10 +646,11 @@ int main(int argc, char *argv[])
     // --- PLY export (3DGS): visible splats only, not a project save ----------
     const auto plyFilter = QCoreApplication::tr("PLY gaussian splat (*.ply)");
 
-    // Export-session options dialog (both checked by default every open;
-    // never persisted in the project or ProjectSettings). Rz(180 deg)
-    // orientation for the standard PLY/SuperSplat convention is always
-    // applied and only explained here. Cancel -> no file dialog, no file.
+    // Export-session options dialog (bake unchecked / raw colour by default,
+    // profile compensation checked; never persisted in the project or
+    // ProjectSettings). Rz(180 deg) orientation for the standard
+    // PLY/SuperSplat convention is always applied and only explained here.
+    // Cancel -> no file dialog, no file.
     std::function<std::optional<PlyExportOptions>()> promptExportPlyOptions =
         [&mainWindow]() -> std::optional<PlyExportOptions> {
         QDialog dialog(&mainWindow);
@@ -657,13 +658,15 @@ int main(int argc, char *argv[])
         auto *layout = new QVBoxLayout(&dialog);
         auto *bakeCheck =
             new QCheckBox(QCoreApplication::tr("Bake shading/AO into colour"), &dialog);
-        bakeCheck->setChecked(true);
+        bakeCheck->setChecked(false);
         auto *profileCheck =
             new QCheckBox(QCoreApplication::tr("Compensate splat alpha profile"), &dialog);
         profileCheck->setChecked(true);
         auto *caption = new QLabel(
             QCoreApplication::tr("Orientation for the standard PLY convention "
-                                 "(SuperSplat) is applied automatically."),
+                                 "(SuperSplat) is applied automatically. Without "
+                                 "baked shading, colour is exported raw for "
+                                 "engines that apply their own lighting."),
             &dialog);
         caption->setWordWrap(true);
         auto *buttons = new QDialogButtonBox(

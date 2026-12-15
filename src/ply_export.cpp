@@ -1,5 +1,7 @@
 #include "ply_export.hpp"
 
+#include "splat_shading.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -113,12 +115,12 @@ void bakedRgb(const Splat &sp, float outRgb[3]) {
     const double lx = kCanonicalLight[0] / llen;
     const double ly = kCanonicalLight[1] / llen;
     const double lz = kCanonicalLight[2] / llen;
-    const double ambient = double(splatcfg::kAmbient);
-    const double diff =
-        ambient + (1.0 - ambient) * std::max(nx * lx + ny * ly + nz * lz, 0.0);
+    const double ndl = nx * lx + ny * ly + nz * lz;
     const double aoClamped = clampFinite(double(sp.ao), 0.0, 1.0);
+    // Already strength-mixed AO (the neutralShade contract); the neutral
+    // AO attenuation is applied inside neutralShade.
     const double ao = 1.0 + (aoClamped - 1.0) * double(splatcfg::kAoStrength);
-    const double shade = diff * ao;
+    const double shade = double(splatshading::neutralShade(float(ndl), float(ao)));
     for (int k = 0; k < 3; ++k)
         outRgb[k] = float(double(sp.rgb[k]) * shade);
 }

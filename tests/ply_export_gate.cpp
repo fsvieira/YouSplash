@@ -8,9 +8,9 @@
 //   * orientation (always): decoded pos == Rz180.pos, decoded normal ==
 //     Rz180.normalize(n), decoded covariance == Rz180 . Sigma . Rz180^T
 //     (sign-free quat check), for every option combination;
-//   * baked shading on: 0.5 + C0*f_dc ~= clamp(rgb*diff*ao) with the
-//     canonical model-space light and splatcfg::kAmbient/kAoStrength,
-//     incl. degenerate-normal -> (0,0,1); off: ~= clamp(rgb);
+//   * baked shading on: 0.5 + C0*f_dc ~= clamp(rgb*neutralShade) with the
+//     canonical model-space light, wrap neutro and AO atenuado (0.30), incl.
+//     degenerate-normal -> (0,0,1); off (the default): ~= clamp(rgb);
 //   * alpha-profile compensation on: exp(scale_i) ~= scale_i*factor(falloff)
 //     for falloff in {0, 0.2, 0.37, 0.7, 1} (factor locks the half-max
 //     formula with the shader band 0.05..0.90); off: ~= scale_i; opacity
@@ -75,11 +75,17 @@ static void expectedBaked(const Splat &sp, double out[3]) {
     }
     const double llen = std::sqrt(0.4 * 0.4 + 0.5 * 0.5 + 0.8 * 0.8);
     const double lx = 0.4 / llen, ly = 0.5 / llen, lz = 0.8 / llen;
-    const double ambient = double(splatcfg::kAmbient);
-    const double diff = ambient + (1.0 - ambient) * std::max(nx * lx + ny * ly + nz * lz, 0.0);
-    const double ao = 1.0 + (clamp01(double(sp.ao)) - 1.0) * double(splatcfg::kAoStrength);
+    // Neutral formula (independent literals, pinning splatcfg::kNeutral*):
+    // wrap = clamp((ndl + 0.35) / 1.35, 0, 1);
+    // shade = clamp((0.45 + 0.55*wrap) * mix(1, aoEff, 0.30), 0, 1), where
+    // aoEff is already strength-mixed by splatcfg::kAoStrength.
+    const double ndl = nx * lx + ny * ly + nz * lz;
+    const double wrap = clamp01((ndl + 0.35) / 1.35);
+    const double aoEff = 1.0 + (clamp01(double(sp.ao)) - 1.0) * double(splatcfg::kAoStrength);
+    const double aoAtten = 1.0 + (aoEff - 1.0) * 0.30;
+    const double shade = clamp01((0.45 + 0.55 * wrap) * aoAtten);
     for (int k = 0; k < 3; ++k)
-        out[k] = double(sp.rgb[k]) * diff * ao;
+        out[k] = double(sp.rgb[k]) * shade;
 }
 
 static Splat mkSplat(float x, float y, float z, const float scale[3], const float quatXyzw[4],
@@ -422,10 +428,10 @@ int main() {
                   "bakedRgb(c1) degenerate normal -> (0,0,1)");
     }
 
-    // --- Serialize + parse (default options: bake + profile on) ----------------
+    // --- Serialize + parse (default options: raw bake off + profile on) ----------
     const plyexport::PlyExportOptions defaults{};
-    CHECK(defaults.bakeShading && defaults.compensateProfile,
-          "options: both default on");
+    CHECK(!defaults.bakeShading && defaults.compensateProfile,
+          "options: raw by default (bake off, profile on)");
     const std::vector<uint8_t> bytes = serializePly(visible);
     const ParsedPly ply = parsePly(bytes);
     CHECK(ply.ok, "parse: header/body consistent");
@@ -490,8 +496,8 @@ int main() {
         CHECK(comboBytes == comboBytes2,
               "determinism: two serializations byte-identical per combo");
     }
-    CHECK(bytes == serializePly(visible, plyexport::PlyExportOptions{ true, true }),
-          "defaults: serializePly(visible) == explicit {bake,profile}");
+    CHECK(bytes == serializePly(visible, plyexport::PlyExportOptions{ false, true }),
+          "defaults: serializePly(visible) == explicit {raw,profile} (pure colour)");
 
     // --- Profile factor sweep over falloff -------------------------------------
     // Same anisotropic splat at several baked falloffs; scale round-trip

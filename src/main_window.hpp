@@ -26,8 +26,11 @@ class TriangleWindow;
 
 // Shading mode pushed to the shaders (params.w): 0 = diffuse with splat color,
 // 1 = matcap tinted by the splat color, 2 = matcap without color, 3 = unlit
-// (raw albedo, no lighting).
-enum class RenderMode { Splat, MatCapColor, MatCapNoColor, Unlit };
+// (raw albedo, no lighting), 4 = neutral (fixed mid/solar reference shade for
+// judging final colour; Light slider has no effect). Values 0..3 are persisted
+// as-is in existing projects; Neutral is appended so old files load unchanged
+// (a project saved in Neutral is rejected by older builds, strict validation).
+enum class RenderMode { Splat, MatCapColor, MatCapNoColor, Unlit, Neutral };
 
 // Legacy transform-gizmo mode (unused after the Select tool was removed; kept so
 // the screen-space gizmo geometry helpers stay well-formed).

@@ -436,6 +436,7 @@ ContextPanel::ContextPanel(QWidget *parent)
         {":/icons/render_matcap.svg",          "MatCap color",       RenderMode::MatCapColor},
         {":/icons/render_matcap_nocolor.svg",  "MatCap no color",   RenderMode::MatCapNoColor},
         {":/icons/render_splat.svg",           "No light",          RenderMode::Unlit},
+        {":/icons/render_neutral.svg",         "Neutral light",     RenderMode::Neutral},
     };
     auto *renderRow = new QHBoxLayout;
     for (const auto &m : renderModes) {
@@ -460,7 +461,7 @@ ContextPanel::ContextPanel(QWidget *parent)
         b->setChecked(true);
 
     // Light strength (0..100% -> 0..1): diffuse floor / MatCap-color contrast.
-    // No effect in MatCap-no-color or No light (slider disabled there).
+    // No effect in MatCap-no-color, No light or Neutral light (slider disabled).
     m_lightSlider = new SliderRow(m_renderSection);
     m_lightSlider->setLabel(tr("Light"));
     m_lightSlider->setRange(0, 100);
@@ -468,6 +469,7 @@ ContextPanel::ContextPanel(QWidget *parent)
     m_lightSlider->setValue(int(std::lround(splatcfg::kLightStrengthDefault * 100.0f)));
     m_lightSlider->setToolTip(tr(
         "Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). "
+        "Neutral light is a fixed mid/solar reference and is not affected by this slider. "
         "No light always shows the true colour."));
     connect(m_lightSlider, &SliderRow::valueChanged, this, [this](int v) {
         emit lightStrengthChanged(v / 100.0f); // 0..100 -> 0..1
@@ -713,6 +715,7 @@ void ContextPanel::retranslateUi()
     m_lightSlider->setLabel(tr("Light"));
     m_lightSlider->setToolTip(tr(
         "Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). "
+        "Neutral light is a fixed mid/solar reference and is not affected by this slider. "
         "No light always shows the true colour."));
 
     // Render mode button tooltips.

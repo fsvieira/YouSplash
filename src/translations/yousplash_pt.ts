@@ -120,8 +120,8 @@
         <translation>Compensar perfil alfa dos splats</translation>
     </message>
     <message>
-        <source>Orientation for the standard PLY convention (SuperSplat) is applied automatically.</source>
-        <translation>A orientação para a convenção PLY padrão (SuperSplat) é aplicada automaticamente.</translation>
+        <source>Orientation for the standard PLY convention (SuperSplat) is applied automatically. Without baked shading, colour is exported raw for engines that apply their own lighting.</source>
+        <translation>A orientação para a convenção PLY padrão (SuperSplat) é aplicada automaticamente. Sem sombreado fixado, a cor é exportada pura para motores que aplicam a sua própria luz.</translation>
     </message>
 </context>
 <context>
@@ -290,12 +290,16 @@
         <translation>Sem luz</translation>
     </message>
     <message>
+        <source>Neutral light</source>
+        <translation>Luz neutra</translation>
+    </message>
+    <message>
         <source>Light</source>
         <translation>Luz</translation>
     </message>
     <message>
-        <source>Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). No light always shows the true colour.</source>
-        <translation>Força da luz de modelação para Difuso e MatCap cor (0 = suave, 100 = alto contraste). Sem luz mostra sempre a cor verdadeira.</translation>
+        <source>Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). Neutral light is a fixed mid/solar reference and is not affected by this slider. No light always shows the true colour.</source>
+        <translation>Força da luz de modelação para Difuso e MatCap cor (0 = suave, 100 = alto contraste). Luz neutra é uma referência fixa média/solar e não é afetada por este controlo. Sem luz mostra sempre a cor verdadeira.</translation>
     </message>
     <message>
         <source>Overlay on</source>

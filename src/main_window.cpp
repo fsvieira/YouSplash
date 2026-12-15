@@ -4250,7 +4250,7 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
     // Defensive range checks (main.cpp validates the JSON thoroughly; the
     // codec already validated layers/active/splat finiteness).
     if (settings.tool < 0 || settings.tool > int(Tool::Erase) || settings.renderMode < 0 ||
-        settings.renderMode > int(RenderMode::Unlit) || settings.tip < 0 ||
+        settings.renderMode > int(RenderMode::Neutral) || settings.tip < 0 ||
         settings.tip > int(sdf::BrushTip::Sphere) || settings.glueKind < 0 ||
         settings.glueKind > int(GlueKind::Film) || !std::isfinite(settings.lightStrength) ||
         settings.lightStrength < 0.0f || settings.lightStrength > 1.0f)
