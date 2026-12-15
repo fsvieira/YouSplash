@@ -1364,7 +1364,7 @@ void PlaneRenderer::drawSplats(VkCommandBuffer cb)
         float mvp[16];
         float viewport[4]; // xy = framebuffer size (px); zw = V_model.xy
         float params[4];   // xyz = L_model, w = render mode
-        float params2[4];  // x = unused (relief baked per splat), y = ao strength, z = V_model.z
+        float params2[4];  // x = light strength, y = ao strength, z = V_model.z, w = unused
     } pc;
     std::memcpy(pc.mvp, mvp.constData(), sizeof(pc.mvp));
     pc.viewport[0] = float(sz.width());
@@ -1375,7 +1375,7 @@ void PlaneRenderer::drawSplats(VkCommandBuffer cb)
     pc.params[1] = float(Lmodel.y());
     pc.params[2] = float(Lmodel.z());
     pc.params[3] = float(m_renderMode);
-    pc.params2[0] = 0.0f; // relief is baked per splat; slot kept for push-constant layout stability
+    pc.params2[0] = m_lightStrength; // Light slider 0..1 (diffuse/MatCap-color only; see splat.frag)
     pc.params2[1] = splatcfg::kAoStrength;
     pc.params2[2] = float(Vmodel.z());
     pc.params2[3] = 0.0f;
@@ -4252,7 +4252,8 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
     if (settings.tool < 0 || settings.tool > int(Tool::Erase) || settings.renderMode < 0 ||
         settings.renderMode > int(RenderMode::Unlit) || settings.tip < 0 ||
         settings.tip > int(sdf::BrushTip::Sphere) || settings.glueKind < 0 ||
-        settings.glueKind > int(GlueKind::Film))
+        settings.glueKind > int(GlueKind::Film) || !std::isfinite(settings.lightStrength) ||
+        settings.lightStrength < 0.0f || settings.lightStrength > 1.0f)
         return false;
 
     m_applyingProject = true;
@@ -4307,6 +4308,7 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
         setEraseDepth(settings.eraseDepth);
 
         setRenderMode(RenderMode(settings.renderMode));
+        setLightStrength(settings.lightStrength);
         setOverlay(settings.overlayOn);
         setOverlayColor(QColor::fromRgbF(settings.overlayColor[0], settings.overlayColor[1],
                                          settings.overlayColor[2]));
@@ -4688,6 +4690,19 @@ void TriangleWindow::setRenderMode(RenderMode m)
 RenderMode TriangleWindow::renderMode() const
 {
     return m_renderer ? m_renderer->renderMode() : RenderMode::Splat;
+}
+
+void TriangleWindow::setLightStrength(float s)
+{
+    if (m_renderer)
+        m_renderer->setLightStrength(s);
+    markProjectDirty();
+    requestRepaint();
+}
+
+float TriangleWindow::lightStrength() const
+{
+    return m_renderer ? m_renderer->lightStrength() : splatcfg::kLightStrengthDefault;
 }
 
 void TriangleWindow::setOverlay(bool on)

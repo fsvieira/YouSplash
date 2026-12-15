@@ -448,6 +448,7 @@ ContextPanel::ContextPanel(QWidget *parent)
         renderGroup->addButton(btn, static_cast<int>(m.mode));
         connect(btn, &QToolButton::clicked, this, [this, m] {
             emit renderModeChanged(m.mode);
+            updateLightSliderEnabled(m.mode);
         });
         renderRow->addWidget(btn);
         m_renderButtons.append(btn);
@@ -457,6 +458,21 @@ ContextPanel::ContextPanel(QWidget *parent)
     content->addLayout(renderRow);
     if (QAbstractButton *b = renderGroup->button(static_cast<int>(RenderMode::Splat)))
         b->setChecked(true);
+
+    // Light strength (0..100% -> 0..1): diffuse floor / MatCap-color contrast.
+    // No effect in MatCap-no-color or No light (slider disabled there).
+    m_lightSlider = new SliderRow(m_renderSection);
+    m_lightSlider->setLabel(tr("Light"));
+    m_lightSlider->setRange(0, 100);
+    m_lightSlider->setSuffix(QStringLiteral("%"));
+    m_lightSlider->setValue(int(std::lround(splatcfg::kLightStrengthDefault * 100.0f)));
+    m_lightSlider->setToolTip(tr(
+        "Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). "
+        "No light always shows the true colour."));
+    connect(m_lightSlider, &SliderRow::valueChanged, this, [this](int v) {
+        emit lightStrengthChanged(v / 100.0f); // 0..100 -> 0..1
+    });
+    content->addWidget(m_lightSlider);
 
     m_overlayCheck = new QCheckBox(tr("Overlay on"), m_renderSection);
     connect(m_overlayCheck, &QCheckBox::toggled, this, &ContextPanel::overlayToggled);
@@ -597,6 +613,8 @@ void ContextPanel::applySettings(const ProjectSettings &s)
         m_overlayCheck->setChecked(s.overlayOn);
     }
     setSlider(m_overlayAlphaSlider, pct(s.overlayAlpha));
+    setSlider(m_lightSlider, pct(s.lightStrength));
+    updateLightSliderEnabled(RenderMode(s.renderMode));
     if (m_bgGroup) {
         const QSignalBlocker blocker(m_bgGroup);
         if (m_bgWhiteBtn)
@@ -608,6 +626,12 @@ void ContextPanel::applySettings(const ProjectSettings &s)
     // Loaded values are the source of truth; no preset button stays selected.
     m_applyingPreset = false;
     clearPresetSelection();
+}
+
+void ContextPanel::updateLightSliderEnabled(RenderMode mode)
+{
+    if (m_lightSlider)
+        m_lightSlider->setEnabled(mode == RenderMode::Splat || mode == RenderMode::MatCapColor);
 }
 
 void ContextPanel::clearPresetSelection()
@@ -686,6 +710,10 @@ void ContextPanel::retranslateUi()
     m_eraseDepthSlider->setLabel(tr("Depth"));
     m_eraseDepthSlider->setToolTip(tr("Eraser depth along the view (0 = surface only; 100 = up to ~R inward)."));
     m_overlayAlphaSlider->setLabel(tr("Alpha"));
+    m_lightSlider->setLabel(tr("Light"));
+    m_lightSlider->setToolTip(tr(
+        "Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). "
+        "No light always shows the true colour."));
 
     // Render mode button tooltips.
     for (int i = 0; i < m_renderButtons.size(); ++i) {

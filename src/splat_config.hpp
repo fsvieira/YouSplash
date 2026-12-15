@@ -255,12 +255,32 @@ inline constexpr int   kNormalFullNeighborCount = 8; // neighbors for full confi
 // a subtle radial "dome" in the splat's tangent plane: 0 = flat disk (shades
 // as the mass surface), >0 = a rounded dab. Relief is captured from the
 // Relevo slider at emission time (per splat, like falloff/AO), so moving the
-// slider never re-shades already-painted splats. `kAmbient` is the constant
-// term of the diffuse mode; `kAoStrength` (below, in params2.y) scales the AO
-// application, so a strength of 0 ignores the baked AO entirely.
+// slider never re-shades already-painted splats. `kAoStrength` (in params2.y)
+// scales the AO application, so a strength of 0 ignores the baked AO entirely.
+//
+// Preview shading is hue-preserving: every coloured mode is `albedo * shade`
+// with a single scalar shade clamped to [0,1] (see src/splat_shading.hpp;
+// GLSL mirror in shaders/splat.frag -- keep in sync). The Light slider
+// (params2.x, 0..1) drives only the diffuse floor and the MatCap-color
+// contrast; it does not affect Unlit or MatCap-no-color. `kAmbient` is the
+// canonical core of the optional PLY export bake ONLY (src/ply_export.cpp) --
+// it is NOT the preview diffuse term any more.
 inline constexpr float kReliefDefault = 0.25f; // Relevo default (dab dome); also the SplatSeed default
 inline constexpr float kReliefMax     = 1.0f;  // Relevo slider upper bound
-inline constexpr float kAmbient       = 0.35f; // diffuse ambient term (shader mirror)
+inline constexpr float kAmbient       = 0.35f; // PLY-bake core only (not preview shading)
+
+// Preview-only tunables (GLSL mirror in shaders/splat.frag -- keep in sync;
+// CPU mirror + gate in src/splat_shading.hpp / tests/splat_shading_gate.cpp).
+inline constexpr float kLightStrengthDefault = 0.70f; // Light slider default (70%)
+inline constexpr float kDiffuseFloorSoft     = 0.55f; // diffuse floor at Light = 0
+inline constexpr float kDiffuseFloorHard     = 0.08f; // diffuse floor at Light = 1
+inline constexpr float kDiffusePow           = 1.30f; // contrast curve on max(dot(N,L),0)
+inline constexpr float kAoPreviewPow         = 1.25f; // exponent on already strength-mixed AO (preview)
+inline constexpr float kDiffuseRim           = 0.10f; // fresnel raises the scalar shade (not additive white)
+inline constexpr float kMatcapFloorSoft      = 0.45f; // MatCap-color base floor at Light = 0
+inline constexpr float kMatcapFloorHard      = 0.22f; // MatCap-color base floor at Light = 1
+inline constexpr float kSheenMin             = 0.02f; // tinted sheen amplitude at Light = 0
+inline constexpr float kSheenMax             = 0.15f; // tinted sheen amplitude at Light = 1
 
 // Glue contact tolerance (device px): a sample/contact at screen distance
 // <= brushTolPx from a projected splat counts as covering it (the front

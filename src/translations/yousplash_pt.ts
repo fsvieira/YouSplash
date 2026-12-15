@@ -290,6 +290,14 @@
         <translation>Sem luz</translation>
     </message>
     <message>
+        <source>Light</source>
+        <translation>Luz</translation>
+    </message>
+    <message>
+        <source>Modelling light strength for Diffuse and MatCap color (0 = soft, 100 = high contrast). No light always shows the true colour.</source>
+        <translation>Força da luz de modelação para Difuso e MatCap cor (0 = suave, 100 = alto contraste). Sem luz mostra sempre a cor verdadeira.</translation>
+    </message>
+    <message>
         <source>Overlay on</source>
         <translation>Overlay ligado</translation>
     </message>

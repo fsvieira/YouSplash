@@ -71,6 +71,7 @@ struct ProjectSettings {
     float eraseStrength = splatcfg::kEraseStrengthDefault;
     float eraseDepth = splatcfg::kEraseDepthDefault;
     int renderMode = 0; // RenderMode
+    float lightStrength = splatcfg::kLightStrengthDefault; // Light slider 0..1 (view setting)
     bool overlayOn = false;
     float overlayColor[3] = {1.0f, 1.0f, 1.0f};
     float overlayAlpha = 0.5f;
@@ -276,6 +277,9 @@ public:
     // Select the shading mode: splat, tinted matcap or uncolored matcap.
     void setRenderMode(RenderMode m) { m_renderMode = m; }
     RenderMode renderMode() const { return m_renderMode; }
+    // Light strength (0..1): diffuse/MatCap-color preview contrast only.
+    void setLightStrength(float s) { m_lightStrength = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s); }
+    float lightStrength() const { return m_lightStrength; }
 
     // Fullscreen contrast overlay (drawn over the scene).
     void setOverlay(bool on) { m_overlayOn = on; }
@@ -503,6 +507,7 @@ private:
 
     // Shading mode (0 splat, 1 tinted matcap, 2 uncolored matcap).
     RenderMode m_renderMode = RenderMode::Splat;
+    float m_lightStrength = splatcfg::kLightStrengthDefault;
 
     // Contrast overlay state.
     bool m_overlayOn = false;
@@ -600,6 +605,7 @@ public:
     float splatGlueStrength() const { return m_splatGlueStrength; }
     float splatDilution() const { return m_splatDilution; }
     RenderMode renderMode() const;
+    float lightStrength() const;
     bool overlayOn() const;
     QVector3D overlayColor() const;
     float overlayAlpha() const;
@@ -656,6 +662,8 @@ public:
 
     // Render shading mode.
     void setRenderMode(RenderMode m);
+    // Light strength (0..1) for Diffuse / MatCap color preview.
+    void setLightStrength(float s);
 
     // Contrast overlay controls (delegated to the renderer).
     void setOverlay(bool on);

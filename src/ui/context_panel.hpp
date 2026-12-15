@@ -82,6 +82,7 @@ signals:
 
     // Render + overlay section.
     void renderModeChanged(RenderMode mode);
+    void lightStrengthChanged(float strength);
     void overlayToggled(bool on);
     void overlayColorChanged(const QColor &c);
     void overlayAlphaChanged(float alpha);
@@ -92,6 +93,9 @@ private:
     // Uncheck the splat preset buttons (enter the "Personalizado" state) unless a
     // preset is currently being applied (setValue fires valueChanged in a loop).
     void clearPresetSelection();
+    // Enable the Light slider only where it has an effect (Diffuse /
+    // MatCap color); disabled for MatCap no color and No light.
+    void updateLightSliderEnabled(RenderMode mode);
 
     QStackedWidget *m_stack = nullptr;
     QList<PaletteWidget *> m_palettes;
@@ -124,6 +128,7 @@ private:
     SliderRow *m_hardnessSlider = nullptr;
     SliderRow *m_alphaSlider = nullptr;
     SliderRow *m_overlayAlphaSlider = nullptr;
+    SliderRow *m_lightSlider = nullptr;
     SliderRow *m_flattenSizeSlider = nullptr;
     SliderRow *m_smoothSizeSlider = nullptr;
     SliderRow *m_eraseSizeSlider = nullptr;

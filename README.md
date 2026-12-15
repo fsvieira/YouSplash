@@ -162,7 +162,10 @@ Português** (labels below are the Portuguese ones).
 - **Style presets** (**Pontos / Névoa / Aguarela / Sólido**) — apply a
   combination of the sliders above.
 - **Renderização + Overlay** — render modes **Difuso / MatCap cor / MatCap sem
-  cor / Sem luz** (icon buttons); **Overlay ligado** with color and alpha;
+  cor / Sem luz** (icon buttons); **Luz** (Light, 0–100%, default 70% —
+  modelling-light contrast for Difuso and MatCap cor only; Sem luz always
+  shows the true colour and MatCap sem cor ignores it, so the slider is
+  disabled in those two modes); **Overlay ligado** with color and alpha;
   **Fundo** — **Preto / Branco** (white makes the splat translucency visible).
 
 ## Tests (gates)
@@ -177,7 +180,8 @@ for g in build/*_gate; do "$g" || echo "FAILED: $g"; done
 
 There are 21 gates (`sdf_region_gate`, `project_gate`, `ply_export_gate`, and
 the `splat_*_gate` family covering the splat store, emission, glue, eraser,
-flatten, smooth, layers, normals, projection and the hidden SDF oracle, plus
+flatten, smooth, layers, normals, shading (`splat_shading_gate`), projection
+and the hidden SDF oracle, plus
 `tool_intent_gate` and `brush_executor_gate` for the intent/executor layer).
 See `ARCH.md` §9 for what each one validates.
 

@@ -252,6 +252,14 @@ target_include_directories(brush_executor_gate PRIVATE src)
 add_executable(splat_normal_gate tests/splat_normal_gate.cpp)
 target_include_directories(splat_normal_gate PRIVATE src)
 
+# Splat shading gate: the Qt-free CPU mirror of the preview shade maths
+# (src/splat_shading.hpp; GLSL mirror in shaders/splat.frag) — floor
+# endpoints, grid range/monotonicity of both scalar shades, hue
+# preservation (albedo*shade never exceeds albedo, ratios unchanged), and
+# light-strength clamping.
+add_executable(splat_shading_gate tests/splat_shading_gate.cpp)
+target_include_directories(splat_shading_gate PRIVATE src)
+
 # Splat layers gate: the Qt-free composite-mirror model (src/splat_layers) — a
 # single default layer reproduces the raw volume exactly; emissions append to the
 # composite tail; the active layer is forced last; hiding a layer re-bases the
