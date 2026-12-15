@@ -5,7 +5,7 @@
 //     active = middle), anisotropic + cell-crossing moved splats;
 //   * byte-identical re-serialization of the loaded data;
 //   * restore into SplatLayers preserves counts/radii;
-//   * rejections (CRC flip, truncated, bad magic, versions 99/1/2/3, splat count
+//   * rejections (CRC flip, truncated, bad magic, unsupported versions, splat count
 //     over cap, NaN splat) fail transactionally with
 //     no partial ProjectData;
 //   * an empty project round-trips.
@@ -243,28 +243,14 @@ int main() {
         expectReject(bad, ProjectError::BadMagic, "reject: bad magic");
     }
     {
-        std::vector<uint8_t> bad = bytes;
-        putU32At(bad, 8, 99); // formatVersion
-        fixHeaderCrc(bad);
-        expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 99");
-    }
-    {
-        std::vector<uint8_t> bad = bytes;
-        putU32At(bad, 8, 1); // formatVersion v1: rejected, no migration
-        fixHeaderCrc(bad);
-        expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 1 (no migration)");
-    }
-    {
-        std::vector<uint8_t> bad = bytes;
-        putU32At(bad, 8, 2); // formatVersion v2: rejected by the v3 bump, no migration
-        fixHeaderCrc(bad);
-        expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 2 (no migration)");
-    }
-    {
-        std::vector<uint8_t> bad = bytes;
-        putU32At(bad, 8, 3); // formatVersion v3: rejected by the v4 bump, no migration
-        fixHeaderCrc(bad);
-        expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 3 (no migration)");
+        // Unsupported versions (99 and every pre-v4 format) are rejected with
+        // no partial output; there is no migration reader.
+        for (uint32_t v : {99u, 1u, 2u, 3u}) {
+            std::vector<uint8_t> bad = bytes;
+            putU32At(bad, 8, v); // formatVersion
+            fixHeaderCrc(bad);
+            expectReject(bad, ProjectError::UnsupportedVersion, "reject: unsupported version");
+        }
     }
     {
         // Splat count over the global cap: tamper the (single-layer) count

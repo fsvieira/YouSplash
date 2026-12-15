@@ -7,7 +7,7 @@
 // projection + a front-relative depth band, never a 3D ball/shell around a
 // marching stamp centre:
 //
-//   * weightFromEdt()/weightAt() — per-pixel weight from the signed distance
+//   * weightFromEdt() — per-pixel weight from the signed distance
 //     field of the painted region (0 at the boundary, 1 at >= featherPx
 //     inside). Path-independent: drag speed and stamp overlap do not matter.
 //   * FrontRaster — per-pixel front depth over the stroke bbox, built from
@@ -57,19 +57,6 @@ inline float weightFromEdt(float edtValue, float featherPx) {
         return edtValue < 0.0f ? 1.0f : 0.0f;
     const float u = std::max(0.0f, std::min(1.0f, -edtValue / featherPx));
     return u * u * (3.0f - 2.0f * u);
-}
-
-// Weight at a projected splat pixel (sx, sy in device px, Y-down) from a
-// full-frame EDT array. The nearest pixel is sampled; out-of-frame pixels
-// weigh 0.
-inline float weightAt(const float *edt, int w, int h, float sx, float sy, float featherPx) {
-    if (!edt || w <= 0 || h <= 0)
-        return 0.0f;
-    const int ix = int(std::lround(sx));
-    const int iy = int(std::lround(sy));
-    if (ix < 0 || ix >= w || iy < 0 || iy >= h)
-        return 0.0f;
-    return weightFromEdt(edt[size_t(iy) * size_t(w) + size_t(ix)], featherPx);
 }
 
 // Erase band: a splat is carved when its distance behind the front at its

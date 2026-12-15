@@ -1,6 +1,6 @@
 // Splat projection gate (plan "splat_project_gate"). Standalone: no Qt, no Vulkan.
-// CPU reference of the shader's finite-difference EWA projection (splat.vert /
-// splat_bin.comp): project the center + the 3 scaled principal axes, form the 2D
+// CPU reference of the shader's finite-difference EWA projection (splat.vert):
+// project the center + the 3 scaled principal axes, form the 2D
 // covariance, eigen-decompose it, and derive the quad half-extents + tile AABB.
 // Asserts the projected center matches a direct mvp*pos, the quad corners fall
 // inside the conservative tile AABB, the radii are positive, and the result is

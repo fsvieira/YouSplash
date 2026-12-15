@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared CPU reference of the shader's finite-difference EWA projection
-// (splat.vert / splat_bin.comp): project the center + the 3 scaled principal
+// (splat.vert): project the center + the 3 scaled principal
 // axes, form the 2D covariance, eigen-decompose it, and derive the quad
 // half-extents + tile AABB. Extracted line-for-line from
 // tests/splat_project_gate.cpp (which now includes this header) so the shape
@@ -70,7 +70,7 @@ struct Projected {
     int x0, y0, x1, y1; // tile AABB
 };
 
-// Line-for-line mirror of splat.vert / splat_bin.comp.
+// Line-for-line mirror of splat.vert.
 inline Projected projectRef(const Mat4 &mvp, const float pos[3], const float scale[3],
                             const float quat[4], const float viewport[2], int tileSize,
                             int tilesX, int tilesY) {

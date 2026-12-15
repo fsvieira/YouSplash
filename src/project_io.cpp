@@ -216,13 +216,6 @@ std::vector<uint8_t> serializeProject(const ProjectData &data) {
     return out;
 }
 
-bool deserializeProject(std::span<const uint8_t> data, ProjectData &out, ProjectError &error) {
-    ProjectErrorInfo info;
-    const bool ok = deserializeProject(data, out, info);
-    error = info.code;
-    return ok;
-}
-
 bool deserializeProject(std::span<const uint8_t> data, ProjectData &out, ProjectErrorInfo &error) {
     auto fail = [&error](ProjectError code, const char *message) {
         error.code = code;

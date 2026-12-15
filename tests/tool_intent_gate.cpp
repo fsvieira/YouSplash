@@ -4,12 +4,9 @@
 //     Size 8 and Size 50 gives the same world half-thickness from BOTH the
 //     glue and the live derivation of "world per logical px") and proportional
 //     to depthPx, floored at 2*kVoxelSize;
-//   * legacy thickness migration is lossless (8x0.5 -> 8, 50x1.0 -> 100);
 //   * the visual-radius factor mirrors the shader formula (splat.frag edge
 //     band + splat.vert 3-sigma quad): Solid ~2.86, Points ~2.67;
-//   * footprint compensation: disk centres stay within the eroded radius,
-//     a thin disk shrinks the splat scale so the visual disk fits, and
-//     sampling a thin stroke on the eroded (shifted) EDT is non-empty,
+//   * sampling a thin stroke on the eroded (shifted) EDT is non-empty,
 //     in-region and deterministic.
 //
 // Pass criteria (exit 0).
@@ -67,16 +64,6 @@ int main() {
     CHECK(near(splatcfg::halfThicknessWorld(500, lpp, 0.0f), 100.0f * lpp, 1e-7f),
           "depth: clamped <= 100");
 
-    // --- Legacy migration (lossless: radius <= 50, thickness <= 1).
-    CHECK(splatcfg::legacyThicknessToDepth(0.5f, 8) == 8, "migrate: 8 x 0.5 -> 8");
-    CHECK(splatcfg::legacyThicknessToDepth(1.0f, 50) == 100, "migrate: 50 x 1.0 -> 100");
-    CHECK(splatcfg::legacyThicknessToDepth(0.0f, 50) == 0, "migrate: thickness 0 -> 0");
-    CHECK(splatcfg::legacyThicknessToDepth(0.35f, 8) == 6, "migrate: Mist preset 0.35 at r8 -> 6");
-    CHECK(splatcfg::legacyThicknessToDepth(0.15f, 8) == 2, "migrate: Watercolor preset 0.15 at r8 -> 2");
-    CHECK(splatcfg::legacyThicknessToDepth(0.30f, 8) == 5, "migrate: Solid preset 0.30 at r8 -> 5");
-    CHECK(splatcfg::legacyThicknessToDepth(1.5f, 50) == 100, "migrate: clamped to 100");
-    CHECK(splatcfg::legacyThicknessToDepth(-0.5f, 8) == 0, "migrate: clamped to 0");
-
     // --- Visual radius factor vs the shader formula.
     // Solid preset: hardness 95 -> falloff 0.05 -> edge 0.0925 -> 3*(1-edge/2).
     CHECK(near(splatcfg::visualRadiusFactor(0.05f), 2.86125f, 1e-4f), "visual: Solid factor ~2.86");
@@ -85,29 +72,6 @@ int main() {
     CHECK(near(splatcfg::visualRadiusFactor(0.0f), 2.925f, 1e-4f), "visual: falloff 0 -> 2.925");
     CHECK(near(splatcfg::visualRadiusFactor(1.0f), 1.65f, 1e-4f), "visual: falloff 1 -> 1.65");
     CHECK(near(splatcfg::edgeBand(0.05f), 0.0925f, 1e-5f), "visual: edge band mirrors splat.frag");
-
-    // --- Footprint compensation: roomy disk keeps the scale, centres erode.
-    {
-        const auto c = splatcfg::compensateFootprint(50.0f, 10.0f, 0.05f); // visual 28.6 < 50
-        CHECK(near(c.visualRadiusPx, 28.6125f, 1e-3f), "comp: disk visual radius");
-        CHECK(near(c.sampleRadiusPx, 50.0f - 28.6125f, 1e-3f), "comp: disk centres eroded by visual radius");
-        CHECK(near(c.effectiveSplatRadiusPx, 10.0f, 1e-6f), "comp: disk scale unchanged");
-    }
-    // --- Footprint compensation: overshooting scale shrinks to fit.
-    {
-        const auto c = splatcfg::compensateFootprint(50.0f, 30.0f, 0.05f); // visual 85.8 > 50
-        CHECK(near(c.sampleRadiusPx, 0.0f, 1e-6f), "comp: thin disk centres at the middle");
-        CHECK(near(c.visualRadiusPx, 50.0f, 1e-3f), "comp: shrunk visual fits the footprint");
-        CHECK(near(c.effectiveSplatRadiusPx, 30.0f * 50.0f / (2.86125f * 30.0f), 1e-3f),
-              "comp: thin disk scale shrunk by radius/visual");
-    }
-    // Degenerate inputs stay zeroed (no NaN, no negative radii).
-    {
-        const auto c = splatcfg::compensateFootprint(0.0f, 10.0f, 0.5f);
-        CHECK(c.sampleRadiusPx == 0.0f && c.effectiveSplatRadiusPx == 0.0f, "comp: zero radius");
-        const auto d = splatcfg::compensateFootprint(10.0f, 0.0f, 0.5f);
-        CHECK(d.sampleRadiusPx == 0.0f && d.effectiveSplatRadiusPx == 0.0f, "comp: zero splat radius");
-    }
 
     // --- Thin-stroke sampling on the shifted EDT (glue path mechanics):
     // a straight stroke 8px tall has inradius 4; with a Solid splat the
@@ -127,10 +91,10 @@ int main() {
                 inradius = std::max(inradius, -v);
         CHECK(inradius > 0.0f, "thin: inradius positive");
         const float splatRpx = 6.0f; // Solid-ish: visual ~17px >> inradius
-        const auto comp = splatcfg::compensateFootprint(inradius, splatRpx, 0.05f);
-        CHECK(comp.sampleRadiusPx == 0.0f, "thin: scale shrinks (no room to erode)");
-        CHECK(comp.effectiveSplatRadiusPx < splatRpx, "thin: effective scale smaller");
-        const float shift = inradius - comp.sampleRadiusPx; // medial band
+        // Shrink the scale so the visual disk fits the inradius exactly.
+        const float effSplatRpx = inradius / splatcfg::visualRadiusFactor(0.05f);
+        CHECK(effSplatRpx < splatRpx, "thin: effective scale smaller");
+        const float shift = inradius; // medial band
         std::vector<float> shifted(edt.size());
         for (size_t i = 0; i < edt.size(); ++i)
             shifted[i] = edt[i] + shift;
@@ -160,7 +124,7 @@ int main() {
         // visual radius == shift (zero overshoot, full-width coverage:
         // (1-frac)*R + frac*R == R).
         const float bandShift = inradius * splatcfg::kMedialBandFrac;
-        const float ribbonEffPx = comp.effectiveSplatRadiusPx * splatcfg::kMedialBandFrac;
+        const float ribbonEffPx = effSplatRpx * splatcfg::kMedialBandFrac;
         CHECK(near(splatcfg::visualRadiusFactor(0.05f) * ribbonEffPx, bandShift, 1e-3f),
               "ribbon: visual radius == shift (no overshoot)");
         std::vector<float> ribbon(edt.size());

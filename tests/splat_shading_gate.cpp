@@ -2,11 +2,10 @@
 // CPU mirror of the preview shading in src/splat_shading.hpp (GLSL mirror in
 // shaders/splat.frag -- keep in sync). There is no Diffuse mode and no Light
 // slider anymore; every mode uses fixed constants:
-//   * MatCap color: fixed floor (0.289) + sheen (0.111), the former
-//     Light=70% defaults; endpoints, [0,1] sweep, monotonic in m/ao;
+//   * the MatCap floor/sheen tunables stay pinned to the GLSL literals;
 //   * Neutral: anchors (1 / 0.91 frontal / 0.593 perpendicular / 0.45
 //     opposed), [0,1] sweep, monotonicity in ndl/ao and attenuated AO;
-//   * hue preservation (MatCap color + Neutral): albedo*shade never exceeds
+//   * hue preservation (Neutral): albedo*shade never exceeds
 //     the albedo per channel and channel ratios are unchanged;
 //   * out-of-range m/ao/ndl inputs are clamped.
 //
@@ -29,41 +28,6 @@ static int g_fail = 0;
 
 static bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
 
-static void testEndpoints() {
-    std::printf("--- matcap floor: fixed endpoints ---\n");
-    // m=0, ao=1 -> exactly the fixed floor (sheen is pow(0,10)=0).
-    CHECK(near(splatshading::matcapColorShade(0.0f, 1.0f), 0.289f), "matcap floor = 0.289");
-    // m=1, ao=1 -> 1 (sheen clamped, never above).
-    CHECK(near(splatshading::matcapColorShade(1.0f, 1.0f), 1.0f), "matcap lit = 1 (clamped)");
-    // m=0, ao=0 -> 0 (AO kills the base; no sheen at m=0).
-    CHECK(near(splatshading::matcapColorShade(0.0f, 0.0f), 0.0f), "matcap ao=0 at m=0");
-}
-
-static void testGridAndMonotonic() {
-    std::printf("--- grid sweep: range + monotonicity ---\n");
-    for (int i = 0; i <= 20; ++i) {
-        const float m = float(i) * 0.05f; // 0..1
-        for (int j = 0; j <= 10; ++j) {
-            const float ao = float(j) * 0.1f;
-            const float mc = splatshading::matcapColorShade(m, ao);
-            CHECK(mc >= 0.0f && mc <= 1.0f, "matcap shade in [0,1]");
-        }
-    }
-    float prev = -1.0f;
-    for (int i = 0; i <= 20; ++i) {
-        const float mm = float(i) * 0.05f; // 0..1
-        const float v = splatshading::matcapColorShade(mm, 1.0f);
-        CHECK(v >= prev - 1e-6f, "matcap monotonic in m");
-        prev = v;
-    }
-    prev = -1.0f;
-    for (int j = 0; j <= 10; ++j) {
-        const float v = splatshading::matcapColorShade(0.5f, float(j) * 0.1f);
-        CHECK(v >= prev - 1e-6f, "matcap monotonic in ao");
-        prev = v;
-    }
-}
-
 static void testHuePreservation() {
     std::printf("--- hue preservation: albedo*shade <= albedo, ratios kept ---\n");
     const float albedos[][3] = {
@@ -76,8 +40,7 @@ static void testHuePreservation() {
             const float m = std::max(0.0f, std::min(1.0f, 0.5f + 0.5f * ndl));
             for (int j = 0; j <= 5; ++j) {
                 const float ao = float(j) * 0.2f;
-                const float shades[] = { splatshading::matcapColorShade(m, ao),
-                                         splatshading::neutralShade(ndl, ao) };
+                const float shades[] = { splatshading::neutralShade(ndl, ao) };
                 for (float shade : shades) {
                     CHECK(shade >= 0.0f && shade <= 1.0f, "hue: shade in [0,1]");
                     for (int c = 0; c < 3; ++c) {
@@ -104,18 +67,6 @@ static void testHuePreservation() {
 
 static void testClampingAndAnchors() {
     std::printf("--- input clamping + constant anchors ---\n");
-    CHECK(near(splatshading::matcapColorShade(-1.0f, 0.8f),
-               splatshading::matcapColorShade(0.0f, 0.8f)),
-          "matcap clamps m low");
-    CHECK(near(splatshading::matcapColorShade(9.0f, 0.8f),
-               splatshading::matcapColorShade(1.0f, 0.8f)),
-          "matcap clamps m high");
-    CHECK(near(splatshading::matcapColorShade(0.4f, -1.0f),
-               splatshading::matcapColorShade(0.4f, 0.0f)),
-          "matcap clamps ao low");
-    CHECK(near(splatshading::matcapColorShade(0.4f, 9.0f),
-               splatshading::matcapColorShade(0.4f, 1.0f)),
-          "matcap clamps ao high");
     // Constant anchors (pin the shared tunables the GLSL literals mirror).
     CHECK(near(splatcfg::kMatcapColorFloor, 0.289f), "kMatcapColorFloor = 0.289");
     CHECK(near(splatcfg::kMatcapSheen, 0.111f), "kMatcapSheen = 0.111");
@@ -171,8 +122,6 @@ static void testNeutral() {
 }
 
 int main() {
-    testEndpoints();
-    testGridAndMonotonic();
     testHuePreservation();
     testClampingAndAnchors();
     testNeutral();

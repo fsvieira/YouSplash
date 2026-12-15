@@ -18,11 +18,6 @@
 //   * PriorPlane/fitContactPlane — robust plane over the contact cells used as
 //     the field's per-cell prior (fallback order: contact plane -> hover plane
 //     -> camera plane, decided by the caller).
-//   * clampGlueJitter() — cap the thickness jitter so a stuck sample cannot sink
-//     behind the front.
-// Legacy/utility (kept for reference and gate coverage, no longer used by the
-// commit since the field replaced the Shepard sheet):
-//   * Sheet / keepFrontmost.
 //
 // No Qt, no Vulkan: only the EDT array (mask::signedDistanceField) is passed in.
 
@@ -72,7 +67,6 @@ inline bool regionBBox(const float *edt, int w, int h, BBox &bb) {
 
 // Deterministic integer hash -> [0,1). Same input always yields the same value,
 // so re-committing the same stroke never reshuffles the cloud. Line-for-line the
-// same generator the spray uses (src/spray.hpp:sprayHash01), inlined here so the
 // gate has no extra dependency.
 inline float hash01(int a, int b) {
     uint32_t h = uint32_t(a) * 73856093u ^ uint32_t(b) * 19349663u;
@@ -107,49 +101,6 @@ inline int sampleRegion(const float *edt, int w, int h, const BBox &bb, int N, i
     }
     return int(out.size()) - start;
 }
-
-// Keep only the frontmost contact per screen cell (cellPx), so contacts on the
-// BACK of a piece (e.g. the far face of a cube seen edge-on) do not pull the
-// sheet to the middle. `depth` is along the view normal (dot(p, nView)) and the
-// normal points toward the camera, so a LARGER depth is CLOSER -> it wins.
-inline void keepFrontmost(std::vector<Pt2> &px, std::vector<float> &depth, float cellPx) {
-    if (px.size() < 2 || cellPx <= 0.0f)
-        return;
-    std::unordered_map<int64_t, int> best; // cell key -> index into ox/od
-    std::vector<Pt2> ox;
-    std::vector<float> od;
-    ox.reserve(px.size());
-    od.reserve(px.size());
-    for (size_t i = 0; i < px.size(); ++i) {
-        const int64_t cx = int64_t(std::floor(px[i].x / cellPx));
-        const int64_t cy = int64_t(std::floor(px[i].y / cellPx));
-        const int64_t key = (cx << 32) ^ (cy & int64_t(0xffffffffu));
-        auto it = best.find(key);
-        if (it == best.end()) {
-            best[key] = int(ox.size());
-            ox.push_back(px[i]);
-            od.push_back(depth[i]);
-        } else if (depth[i] > od[size_t(it->second)]) {
-            od[size_t(it->second)] = depth[i];
-            ox[size_t(it->second)] = px[i];
-        }
-    }
-    px.swap(ox);
-    depth.swap(od);
-}
-
-// --- Front-stick (plan "splat-glue-front-stick") --------------------------
-// Where a sample's camera ray hits existing mass (the SDF surface or a
-// pre-stroke splat), the new splat must land ON that front surface, never
-// behind it. Where there is no mass the sample keeps following the Shepard
-// sheet (camera-plane continuation). Depth is along the view normal
-// (dot(p, nView)), nView points toward the camera, so a LARGER depth is CLOSER.
-
-// Max back-sink of a stuck splat's centre, as a fraction of its radius. Small
-// enough that the disc is still clearly in front of the mass (a sunk disc keeps
-// its front cap visible); large enough to let the stroke "bite" into the relief
-// a little instead of floating perfectly on it.
-inline constexpr float kGlueSinkRadiusFrac = 0.5f;
 
 // --- Depth field (plan "splat-glue-depth-field") --------------------------
 // The old per-pixel rule (hasFront ? dFront : sheet) forced the mass onto the
@@ -202,20 +153,6 @@ inline constexpr float kGlueRobustScaleFrac = 0.15f;
 inline constexpr float kGluePriorFrontPercentile = 0.90f;
 // IRLS reweightings after the initial least-squares solve in fitContactPlane.
 inline constexpr int kGluePriorIrls = 3;
-
-// Clamp the symmetric thickness jitter so a STUCK sample's centre never sinks
-// more than `sink` behind the front. `rayDotN` = dot(unit ray dir, nView); since
-// cursorRay returns an already-normalised rd this is a pure cosine and a jitter
-// of `wz` along the ray changes the depth by exactly `wz * rayDotN`. For a ray
-// heading into the scene rayDotN <= 0, so a positive (backward) jitter lowers
-// the depth; requiring depth >= dFront - sink gives wz <= sink / |rayDotN|.
-// Forward jitter (toward the camera, negative here) is always allowed. With a
-// grazing ray (|rayDotN| ~ 0) the cap is huge, which is correct: a step along
-// the ray barely changes depth there. Returns the effective jitter.
-inline float clampGlueJitter(float jitter, float rayDotN, float sink) {
-    const float cap = sink / std::max(std::fabs(rayDotN), 1e-6f);
-    return std::min(jitter, cap);
-}
 
 // One pre-stroke splat projected to a mask pixel with its disk radius (see
 // commitSplatGlueStroke). `depth` is dot(pos, nView), so larger = closer.
@@ -624,83 +561,6 @@ private:
     std::vector<float> D_;
     float min_ = 0.0f, max_ = 0.0f, mean_ = 0.0f;
     int rejected_ = 0;
-};
-
-// A Shepard (inverse-distance-weighting) depth sheet over the region bbox. Each
-// contact contributes its depth (along the view normal, model space) at its
-// screen pixel; the sheet blends them with a constant `priorDepth` (the camera
-// plane) so that where there are no contacts the sheet stays on the prior. With
-// no contacts at all, at() returns the prior everywhere. G=64 grid, bilinear.
-class Sheet {
-public:
-    static constexpr int kG = 64;
-
-    void build(const std::vector<Pt2> &contacts, const std::vector<float> &depths,
-               const BBox &bb, float priorDepth) {
-        bb_ = bb;
-        prior_ = priorDepth;
-        contacts_ = contacts;
-        depths_ = depths;
-        grid_.assign(size_t(kG) * size_t(kG), priorDepth);
-        if (contacts_.empty())
-            return;
-
-        const float bx0 = float(bb.x0), bx1 = float(bb.x1);
-        const float by0 = float(bb.y0), by1 = float(bb.y1);
-        const float diagPx = std::sqrt((bx1 - bx0) * (bx1 - bx0) + (by1 - by0) * (by1 - by0));
-        // The camera plane is a FLEXIBLE prior: keep its weight low (large
-        // priorDist) so the front contacts dominate where they exist (glue) and
-        // the sheet only relaxes back to the camera plane in the void (create),
-        // with a smooth transition. A strong prior (small priorDist) would pin
-        // the sheet to the middle of the piece and stop it sticking.
-        const float priorDist = std::max(1.0f, 1.0f * diagPx);
-        const float rGrid = std::max(2.0f, 0.5f * std::max(bx1 - bx0, by1 - by0));
-        const float rGrid2 = rGrid * rGrid;
-        const float w0 = 1.0f / (priorDist * priorDist + rGrid2);
-
-        for (int j = 0; j < kG; ++j) {
-            const float sy = by0 + (by1 - by0) * float(j) / float(kG - 1);
-            for (int i = 0; i < kG; ++i) {
-                const float sx = bx0 + (bx1 - bx0) * float(i) / float(kG - 1);
-                float wsum = w0, dsum = w0 * prior_;
-                for (size_t c = 0; c < contacts_.size(); ++c) {
-                    const float dx = sx - contacts_[c].x, dy = sy - contacts_[c].y;
-                    const float w = 1.0f / (dx * dx + dy * dy + rGrid2);
-                    wsum += w;
-                    dsum += w * depths_[c];
-                }
-                grid_[size_t(j) * size_t(kG) + size_t(i)] = dsum / wsum;
-            }
-        }
-    }
-
-    float at(float sx, float sy) const {
-        if (contacts_.empty())
-            return prior_;
-        const float bx0 = float(bb_.x0), bx1 = float(bb_.x1);
-        const float by0 = float(bb_.y0), by1 = float(bb_.y1);
-        float gx = (sx - bx0) / (bx1 - bx0) * float(kG - 1);
-        float gy = (sy - by0) / (by1 - by0) * float(kG - 1);
-        gx = std::max(0.0f, std::min(float(kG - 1), gx));
-        gy = std::max(0.0f, std::min(float(kG - 1), gy));
-        const int i0 = int(std::floor(gx)), j0 = int(std::floor(gy));
-        const int i1 = std::min(i0 + 1, kG - 1), j1 = std::min(j0 + 1, kG - 1);
-        const float fx = gx - float(i0), fy = gy - float(j0);
-        const float a = grid_[size_t(j0) * size_t(kG) + size_t(i0)];
-        const float b = grid_[size_t(j0) * size_t(kG) + size_t(i1)];
-        const float c = grid_[size_t(j1) * size_t(kG) + size_t(i0)];
-        const float d = grid_[size_t(j1) * size_t(kG) + size_t(i1)];
-        return (a * (1.0f - fx) + b * fx) * (1.0f - fy) + (c * (1.0f - fx) + d * fx) * fy;
-    }
-
-    bool empty() const { return contacts_.empty(); }
-
-private:
-    BBox bb_{};
-    float prior_ = 0.0f;
-    std::vector<Pt2> contacts_;
-    std::vector<float> depths_;
-    std::vector<float> grid_;
 };
 
 } // namespace splatglue

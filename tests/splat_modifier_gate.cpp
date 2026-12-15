@@ -1,7 +1,7 @@
 // Modifier gate (plan "Modifier tools: two-phase stroke"). Standalone: no
 // Qt, no Vulkan. Validates the Qt-free two-phase modifier core
 // (src/splat_modifier.hpp):
-//   * weightFromEdt/weightAt: 0 at the boundary/outside, 1 at >= featherPx
+//   * weightFromEdt: 0 at the boundary/outside, 1 at >= featherPx
 //     inside, smoothstep in between;
 //   * FrontRaster at a depth step: the per-pixel front is correct on both
 //     sides of the step (larger depth = closer, Glue convention), and a
@@ -63,20 +63,6 @@ int main() {
         }
         CHECK(mono, "weight: monotone from outside to inside");
 
-        // weightAt: nearest pixel, bounds, and the full-frame array.
-        const int w = 16, h = 16;
-        std::vector<float> edt(size_t(w) * size_t(h), 4.0f); // outside everywhere
-        for (int y = 4; y < 12; ++y)
-            for (int x = 4; x < 12; ++x)
-                edt[size_t(y) * size_t(w) + size_t(x)] = -8.0f; // deep inside the block
-        CHECK(approx(splatmodifier::weightAt(edt.data(), w, h, 8.0f, 8.0f, feather), 1.0f),
-              "weightAt: 1 deep inside the block");
-        CHECK(approx(splatmodifier::weightAt(edt.data(), w, h, 1.0f, 1.0f, feather), 0.0f),
-              "weightAt: 0 outside the block");
-        CHECK(approx(splatmodifier::weightAt(edt.data(), w, h, -5.0f, 8.0f, feather), 0.0f),
-              "weightAt: 0 out of frame");
-        CHECK(approx(splatmodifier::weightAt(nullptr, w, h, 8.0f, 8.0f, feather), 0.0f),
-              "weightAt: 0 for a null EDT");
     }
 
     // --- (b) front at a depth step ---------------------------------------------

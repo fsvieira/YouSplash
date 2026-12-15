@@ -70,59 +70,6 @@ struct NeighborGrid {
     // The neighbourhood radius the grid was built with (cell edge).
     float rn() const { return m_rn; }
 
-    // Kernel-weighted average of the snapshot positions within Rn of `p`
-    // (including `p`'s own sample when present). Writes the result into `out`.
-    // Returns false when no weight was accumulated (empty grid), leaving `out = p`.
-    // Kept for the gate/legacy comparison; the Smooth move now uses plane()`s
-    // mean plane instead.
-    bool average(const float p[3], float out[3]) const {
-        out[0] = p[0];
-        out[1] = p[1];
-        out[2] = p[2];
-        if (m_pos.empty())
-            return false;
-        const float inv = 1.0f / m_rn;
-        const float rn2 = m_rn * m_rn;
-        const int cx = cellIndex(p[0], 0, inv);
-        const int cy = cellIndex(p[1], 1, inv);
-        const int cz = cellIndex(p[2], 2, inv);
-        float sumW = 0.0f;
-        float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-        for (int dz = -1; dz <= 1; ++dz) {
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    auto it = m_cells.find(packKey(cx + dx, cy + dy, cz + dz));
-                    if (it == m_cells.end())
-                        continue;
-                    for (int i : it->second) {
-                        const float qx = m_pos[3 * size_t(i) + 0];
-                        const float qy = m_pos[3 * size_t(i) + 1];
-                        const float qz = m_pos[3 * size_t(i) + 2];
-                        const float ex = qx - p[0];
-                        const float ey = qy - p[1];
-                        const float ez = qz - p[2];
-                        const float d2 = ex * ex + ey * ey + ez * ez;
-                        if (d2 > rn2)
-                            continue;
-                        const float t = 1.0f - std::sqrt(d2) * inv; // 1 at d=0, 0 at d=Rn
-                        const float w = t * t;
-                        sumW += w;
-                        sx += w * qx;
-                        sy += w * qy;
-                        sz += w * qz;
-                    }
-                }
-            }
-        }
-        if (sumW <= 1e-20f)
-            return false;
-        const float invW = 1.0f / sumW;
-        out[0] = sx * invW;
-        out[1] = sy * invW;
-        out[2] = sz * invW;
-        return true;
-    }
-
     // Number of snapshot points within Rn of `p` (includes `p`'s own sample when
     // present). Deterministic; used by densify() to find sparse sources.
     int countWithin(const float p[3]) const {
@@ -241,7 +188,7 @@ struct NeighborGrid {
     }
 
     // Weighted local plane for normal estimation at emission: Gaussian kernel
-    // w = (1 - d/Rn)^2 (same as average()) over the snapshot points within Rn
+    // w = (1 - d/Rn)^2  over the snapshot points within Rn
     // of `p` (including `p` itself when present). `normalOut` is the
     // smallest-eigenvalue direction of the weighted position covariance (unit,
     // sign unresolved by design -- the caller orients it toward its fallback).

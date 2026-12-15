@@ -80,8 +80,6 @@ std::vector<uint8_t> serializeProject(const ProjectData &data);
 // error (and message via the ProjectErrorInfo overload) and leaves `out`
 // untouched (no partial ProjectData).
 bool deserializeProject(std::span<const uint8_t> data, ProjectData &out,
-                        ProjectError &error);
-bool deserializeProject(std::span<const uint8_t> data, ProjectData &out,
                         ProjectErrorInfo &error);
 
 // Snapshot a SplatLayers into ProjectData: layers in list order, splats per

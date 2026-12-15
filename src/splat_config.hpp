@@ -48,11 +48,6 @@ inline constexpr float kFillDefault = 0.10f; // Preenchimento default (visual ra
 inline constexpr float kFlowDefault = 1.0f;  // Fluxo default (per-dab opacity)
 inline constexpr int   kMinSplatsPerStamp = 4;      // density -> N clamp (min)
 inline constexpr int   kMaxSplatsPerStamp = 400;    // density -> N clamp (max)
-// Legacy world-space density (N per world unit^2 at dens=1). Kept only as the
-// calibration reference for kSplatsPerLogicalArea below (the value the old
-// world formula produced per logical px^2 at the reference stroke depth:
-// 25000 * (2*3*tan(22.5deg)/800)^2 ~= 0.24); emitters no longer use it.
-inline constexpr float kSplatsPerArea     = 25000.0f; // N per world unit^2 at dens=1 (legacy)
 // Executor density calibration: the area-derived layer count is
 // lambda_area = Density * kSplatsPerLogicalArea * dabAreaPx2 (bounded by
 // kMaxLambda below — the per-area term no longer emits an unbounded count).
@@ -85,21 +80,9 @@ inline constexpr float kEdgeSoftMax = 1.0f; // softness at Dureza = 0 (very soft
 // its own existing refHalfWidth scaling (glue: dpr and centerDepth/camDist
 // factors; live: footprint radius already carries them), so the factors stay
 // exactly as before and the value must NOT be multiplied by Size again.
-// Legacy files carry a 0..1 thickness fraction of Size; the migration
-// (main.cpp, radius already parsed) is lossless: radius <= 50 and
-// thickness <= 1 always land in 0..100.
 inline constexpr int kDepthMin     = 0;
 inline constexpr int kDepthMax     = 100;
-inline constexpr int kDepthDefault = 8; // preserves the old default look (radius 8 x thickness 0.5)
-
-// Migrate a legacy 0..1 thickness fraction to the absolute depth value at the
-// given (already validated) brush radius: depth = clamp(round(2*t*radius)).
-inline int legacyThicknessToDepth(float thickness, int radiusPx) {
-    const float t = std::max(0.0f, std::min(1.0f, thickness));
-    const int r = std::max(0, radiusPx);
-    const int d = int(std::lround(2.0f * t * float(r)));
-    return std::max(kDepthMin, std::min(kDepthMax, d));
-}
+inline constexpr int kDepthDefault = 8; // preserves the old default look
 
 // TOTAL world half-thickness for an absolute depth value, floored at
 // `voxelFloor` (2*kVoxelSize at every emission site, as before).
@@ -191,41 +174,6 @@ inline float visualRadiusFactor(float falloff) {
     return 3.0f * (1.0f - edgeBand(falloff) * 0.5f);
 }
 
-// Footprint compensation for one disk/stroke of footprint radius `radiusPx`
-// painted with splats of scale `splatRadiusPx` (same px units): where may
-// centres go, and how big may the splats be, so the RENDERED disks reconstruct
-// the footprint instead of overshooting it? LEGACY helper (kept for the
-// ribbon-recipe gate assertions): the executor now hardness-normalizes the
-// dab sigma BEFORE fitting (brush_executor.hpp), so the overshoot branch
-// here is only reached for tiny brushes / cap compensation, not for Solid.
-//   * visual <= radius: centres sample within `sampleRadiusPx` (= radius -
-//     visual, i.e. at least one visual radius inside the footprint edge) and
-//     the splat scale is unchanged.
-//   * visual >  radius (thin footprint): centres go to the centre only
-//     (sampleRadiusPx = 0) and the scale shrinks by radius/visual so the
-//     visual disk exactly fits the footprint.
-struct FootprintComp {
-    float sampleRadiusPx = 0.0f;         // max centre offset from footprint centre
-    float effectiveSplatRadiusPx = 0.0f; // splat scale to emit (after shrink)
-    float visualRadiusPx = 0.0f;         // rendered radius of the emitted splat
-};
-inline FootprintComp compensateFootprint(float radiusPx, float splatRadiusPx, float falloff) {
-    FootprintComp c;
-    if (!(radiusPx > 0.0f) || !(splatRadiusPx > 0.0f))
-        return c;
-    const float visual = visualRadiusFactor(falloff) * splatRadiusPx;
-    if (visual <= radiusPx) {
-        c.sampleRadiusPx = radiusPx - visual;
-        c.effectiveSplatRadiusPx = splatRadiusPx;
-        c.visualRadiusPx = visual;
-    } else {
-        c.sampleRadiusPx = 0.0f;
-        c.effectiveSplatRadiusPx = splatRadiusPx * radiusPx / visual;
-        c.visualRadiusPx = radiusPx;
-    }
-    return c;
-}
-
 // Medial-ribbon fraction for the thin-stroke fallback (glue commit): when the
 // visual disk exceeds the region inradius, centres sample on a ribbon at
 // depth >= kMedialBandFrac*inradius instead of the exact medial line
@@ -262,7 +210,7 @@ inline constexpr int   kNormalFullNeighborCount = 8; // neighbors for full confi
 // a subtle radial "dome" in the splat's tangent plane: 0 = flat disk (shades
 // as the mass surface), >0 = a rounded dab. Relief is captured from the
 // Relevo slider at emission time (per splat, like falloff/AO), so moving the
-// slider never re-shades already-painted splats. `kAoStrength` (in params2.y)
+// slider never re-shades already-painted splats. `kAoStrength` (the aoStrength push constant)
 // scales the AO application, so a strength of 0 ignores the baked AO entirely.
 //
 // Preview shading has four modes (RenderMode): MatCap color and MatCap

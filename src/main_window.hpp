@@ -31,16 +31,9 @@ class TriangleWindow;
 // colour; Unlit shows the exact albedo. No Light slider exists.
 enum class RenderMode { MatCapColor = 0, MatCapNoColor = 1, Unlit = 2, Neutral = 3 };
 
-// Legacy transform-gizmo mode (unused after the Select tool was removed; kept so
-// the screen-space gizmo geometry helpers stay well-formed).
-enum class GizmoMode { Move, Rotate, Scale };
-
 // Glue algorithm selection (Splats tool): NoGlue = live emission per stamp;
 // Classic = deferred commit with the variational DepthField (default).
-// Film = 2 is DEPRECATED: the film algorithm was removed, and the value is
-// retained only so projects persisted with glueKind=2 still load (they are
-// normalised to Classic in TriangleWindow::setGlueKind / main.cpp).
-enum class GlueKind { NoGlue = 0, Classic = 1, Film = 2 };
+enum class GlueKind { NoGlue = 0, Classic = 1 };
 Q_DECLARE_METATYPE(GlueKind)
 
 // App-owned project settings serialized as the metadata JSON in a `.yousplash`
@@ -55,7 +48,7 @@ struct ProjectSettings {
     float cursor[3] = {0.0f, 0.0f, 0.0f};
     bool sphereVisible = false;
     int tool = 0; // TriangleWindow::Tool
-    int glueKind = int(GlueKind::Classic); // GlueKind; legacy bool glueMode migrates in main.cpp
+    int glueKind = int(GlueKind::Classic); // GlueKind
     int colorR = 255, colorG = 0, colorB = 0, colorA = 255;
     int brushRadius = 8;
     float hardness = 0.7f;
@@ -162,13 +155,6 @@ public:
     // reference radius scaled by camDist (scene-independent, safety-clamped to
     // 0.8x the camera-to-pivot distance; see trackballRadiusWorld).
     float sphereRadius() const;
-
-    // Sphere-trace the cursor against the splat cloud to update the hover marker.
-    void updateHover(const QPointF &cursorDevicePx);
-    // Hide the hover marker.
-    void clearHover();
-    // Capture the current hover hit as the weld anchor (called before clearHover).
-    void captureAnchor();
 
     void setObjectColor(const QColor &c) { m_objectColor = c; }
     void setBrushWidth(float w) { m_brushWidthPx = w; }
@@ -291,15 +277,6 @@ public:
     void setBackgroundWhite(bool w) { m_bgWhite = w; }
     bool bgWhite() const { return m_bgWhite; }
 
-    // Hover pick result: the ray hit point (for the marker).
-    struct Nearest
-    {
-        bool valid = false;
-        QPointF screenPx;      // cursor position (device pixels, Y-down)
-        float depth = 0.0f;    // camera-to-hit distance (model space = world)
-        QVector3D modelPoint;  // ray-cast intersection point in model space
-    };
-
 private:
     VkShaderModule createShader(const QString &name);
     void uploadCanvas(VkDeviceSize stagingOffset);
@@ -332,8 +309,6 @@ private:
     // Create the persistent splat buffer, global sort scratch buffers, the compute
     // (init + sort) and graphics pipelines and their descriptor set (once).
     void initSplatResources();
-    // (Legacy no-op) the global sort needs no per-framebuffer buffers.
-    void ensureSplatSize(const QSize &sz);
     // Copy newly emitted splats (composite tail) + dirty composite indices into
     // the device-local buffer through the staging ring. No-op when nothing new.
     void uploadSplatDirty(VkCommandBuffer cb);
@@ -471,9 +446,6 @@ private:
     VkDeviceSize m_lineBufCap = 0;   // bytes
     std::vector<float> m_lineData;   // CPU staging (6 floats per vertex)
 
-    Nearest m_hover;
-    Nearest m_anchor;  // weld anchor captured at left-press (model space)
-
     bool m_pendingCommit = false;
     PendingKind m_pendingKind = PendingKind::None; // deferred commit routing
     // Active two-phase modifier stroke (press -> release): the press-frozen
@@ -575,8 +547,6 @@ public:
 
     void setTool(Tool t);
     void setGlueKind(GlueKind kind);
-    // Legacy bool form: true = deferred classic glue, false = no glue.
-    void setGlueMode(bool on);
     GlueKind glueKind() const { return m_glueKind; }
     // True in classic glue mode: drives the press/move/release/hover stroke
     // lifecycle.

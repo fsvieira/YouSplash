@@ -248,20 +248,13 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
     if (!getNumber(QStringLiteral("tool"), num) || !isIntegral(num) || !inRange(num, 0, 3))
         return fail("tool is out of range");
     s.tool = int(num);
-    // Glue kind: new files carry the int enum "glueKind" (0..2; 2 was the
-    // removed film algorithm and loads as Classic). Legacy files carry the
-    // bool "glueMode" (true -> Classic, false -> NoGlue); a file with
-    // neither key defaults to Classic.
+    // Glue kind: files carry the int enum "glueKind" (0..1); a missing key
+    // defaults to Classic.
     if (!root.value(QStringLiteral("glueKind")).isUndefined()) {
         if (!getNumber(QStringLiteral("glueKind"), num) || !isIntegral(num) ||
-            !inRange(num, 0, 2))
+            !inRange(num, 0, 1))
             return fail("glue mode is invalid");
-        s.glueKind = int(num) == int(GlueKind::Film) ? int(GlueKind::Classic) : int(num);
-    } else if (!root.value(QStringLiteral("glueMode")).isUndefined()) {
-        bool legacyGlue = false;
-        if (!getBool(QStringLiteral("glueMode"), legacyGlue))
-            return fail("glue mode is invalid");
-        s.glueKind = legacyGlue ? int(GlueKind::Classic) : int(GlueKind::NoGlue);
+        s.glueKind = int(num);
     } else {
         s.glueKind = int(GlueKind::Classic);
     }
@@ -282,7 +275,7 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
         rgba[i] = int(colors[i].toDouble());
     }
     s.colorR = rgba[0]; s.colorG = rgba[1]; s.colorB = rgba[2]; s.colorA = rgba[3];
-    double hardness = 0, thickness = 0;
+    double hardness = 0;
     if (!getObjectNumber(brush, QStringLiteral("radius"), num) || !isIntegral(num) ||
         !inRange(num, 1, 50))
         return fail("brush radius is out of range");
@@ -293,22 +286,15 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
     if (!getObjectNumber(brush, QStringLiteral("hardness"), hardness) || !inRange(hardness, 0, 1))
         return fail("brush hardness is out of range");
     s.hardness = float(hardness);
-    // Brush Depth: new files carry the absolute int "depth" (0..100 logical
-    // px, Size-independent). Legacy files carry the 0..1 "thickness" fraction
-    // of Size; radius was parsed above, so migrate losslessly
-    // (depth = clamp(round(2*thickness*radius)) always lands in 0..100).
-    // Neither key -> the default (already in `s`).
+    // Brush Depth: files carry the absolute int "depth" (0..100 logical px,
+    // Size-independent). A missing key keeps the default (already in `s`).
     if (!brush.value(QStringLiteral("depth")).isUndefined()) {
         if (!getObjectNumber(brush, QStringLiteral("depth"), num) || !isIntegral(num) ||
             !inRange(num, 0, 100))
             return fail("brush depth is out of range");
         s.brushDepth = int(num);
-    } else if (!brush.value(QStringLiteral("thickness")).isUndefined()) {
-        if (!getObjectNumber(brush, QStringLiteral("thickness"), thickness) ||
-            !inRange(thickness, 0, 1))
-            return fail("brush thickness is out of range");
-        s.brushDepth = splatcfg::legacyThicknessToDepth(float(thickness), s.brushRadius);
     }
+
     const QJsonValue splatVal = root.value(QStringLiteral("splat"));
     if (!splatVal.isObject())
         return fail("splat settings are missing");

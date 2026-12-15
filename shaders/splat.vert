@@ -10,8 +10,8 @@
 // exactly. No depth buffer: correctness relies on the global back-to-front sort.
 //
 // Lighting is applied per pixel in splat.frag from the splat's stored surface
-// normal (SDF-oracle gradient where the splat lands on the mass, view/PCA
-// fallback otherwise) + a baked AO. This stage forwards the normal, a
+// normal (neighbor-PCA estimate at emission, view fallback otherwise) + a
+// baked AO. This stage forwards the normal, a
 // deterministic tangent basis (for the per-dab "dome") and the AO.
 
 layout(std430, binding = 0) readonly buffer Splats {
@@ -24,9 +24,9 @@ layout(std430, binding = 1) readonly buffer SortIndex {
 
 layout(push_constant) uniform PC {
     mat4 mvp;          // projView * model
-    vec4 viewport;     // xy = framebuffer size (px); zw = unused
+    vec2 viewport;     // xy = framebuffer size (px)
     vec4 params;       // xyz = model-space light dir, w = render mode (0..3)
-    vec4 params2;      // x = unused, y = ao strength, z = unused, w = unused
+    float aoStrength;  // AO strength
 };
 
 layout(location = 0) out vec2  outQuad;      // -1..1 quad coords

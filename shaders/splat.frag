@@ -7,8 +7,8 @@
 // reference). There is no Light slider: every mode uses fixed constants.
 // Lighting is done in MODEL space: `params.xyz` is the model-space light dir
 // (CPU pre-transforms the world light by mat3(modelInv)); the dot is
-// rotation-invariant so matcap/neutral match the ray-marched SDF. AO is the
-// baked per-splat occlusion scaled by params2.y. Coloured modes are
+// rotation-invariant across orbits. AO is the
+// baked per-splat occlusion scaled by aoStrength. Coloured modes are
 // hue-preserving: `albedo * shade` with one scalar shade clamped to [0,1]
 // (no additive white/grey) -- CPU mirror in src/splat_shading.hpp, constants
 // in src/splat_config.hpp; keep in sync. Output is straight alpha, matching
@@ -26,9 +26,9 @@ layout(location = 8) in float inRelief;    // baked per-splat relief dome
 
 layout(push_constant) uniform PC {
     mat4 mvp;
-    vec4 viewport; // xy = framebuffer size (px); zw = model-space view dir (x,y, currently unused)
-    vec4 params;   // xyz = L_model, w = render mode
-    vec4 params2;  // x = unused, y = ao strength, z = unused, w = unused
+    vec2 viewport;    // xy = framebuffer size (px) (unused in this stage)
+    vec4 params;      // xyz = L_model, w = render mode
+    float aoStrength; // AO strength
 };
 
 layout(location = 0) out vec4 outColor;
@@ -54,7 +54,7 @@ void main() {
 
     vec3 L = normalize(params.xyz + vec3(1e-9));
     float mode = params.w;
-    float ao = mix(1.0, clamp(inAO, 0.0, 1.0), clamp(params2.y, 0.0, 1.0));
+    float ao = mix(1.0, clamp(inAO, 0.0, 1.0), clamp(aoStrength, 0.0, 1.0));
     vec3 albedo = inColor;
 
     vec3 lit;
@@ -78,8 +78,7 @@ void main() {
     } else {
         // MatCap tinted by the albedo: scalar shade only (hue-preserving),
         // fixed floor/sheen for validating structure/depth with colour.
-        // Mirror of splatshading::matcapColorShade (src/splat_shading.hpp);
-        // constants mirror splatcfg kMatcapColorFloor, kMatcapSheen.
+        // Constants mirror splatcfg kMatcapColorFloor, kMatcapSheen.
         float m = clamp(0.5 + 0.5 * dot(Np, L), 0.0, 1.0);
         float base = mix(0.289, 1.0, m);
         float sheen = pow(m, 10.0) * 0.111;

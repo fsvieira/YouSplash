@@ -176,7 +176,7 @@ inline bool basisFromFrame(const Frame &f, float tOut[3], float bOut[3], float n
 }
 
 // Unit quaternion (x,y,z,w) for the rotation whose COLUMNS are (X,Y,Z)
-// (Shepperd's method, same branch structure as splatCovarianceToQuatScale).
+// (Shepperd's method).
 inline void quatFromBasis(const float xAxis[3], const float yAxis[3], const float zAxis[3],
                           float q[4]) {
     const float m00 = xAxis[0], m01 = yAxis[0], m02 = zAxis[0];

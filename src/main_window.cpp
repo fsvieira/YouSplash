@@ -6,7 +6,6 @@
 #include "splat_glue.hpp"
 #include "splat_modifier.hpp"
 #include "splat_smooth.hpp"
-#include "spray.hpp"
 
 #include <QVulkanFunctions>
 #include <QFile>
@@ -40,33 +39,6 @@ static const float kThickness = 0.02f;
 // projection.hpp alongside the trackball radius helper, so the app and the
 // standalone gates share one definition.
 
-// Glue mode (Draw) commit-time post-process. The contact set is sphere-traced
-// under the stroke samples; the fitted plane is the tangent patch where the paint
-// lands. The free ends are tapered and capped so the new mass reads as a smooth
-// continuation of the piece instead of a floating plank.
-static const size_t kGlueMaxSamples = 256;       // contact-set raycasts per commit
-static const size_t kGlueMaxStampSamples = 512;  // max polyline points sent to the stamp
-static const float  kGlueMaxExtension = 6.0f;    // free-end cap, in brush diameters
-static const float  kGlueTaperMin = 0.5f;        // width factor at the free end
-static const float  kGlueMaxPaintDepth = 8.0f;   // safety clamp for ray-plane t
-
-// Glue "Suavidade" (smoothness) parameter, s in [0,1]: 0 = the plain clay tube
-// (cord), 1 = a fatter, more buried, more relaxed tube (smooth swell that still
-// fills empty space and never recolors the existing surface). s=0 is bit-for-bit
-// the historical clay (radius x1, burial 0.5, 24 iters, beta 0.1).
-static const float  kSmoothRadiusGain = 0.8f;    // radius *= 1 + gain*s
-static const float  kSmoothBuryGain   = 0.35f;   // burial = 0.5 + gain*s
-static const float  kSmoothIterGain   = 60.0f;   // relax iters = 24 + gain*s
-static const float  kSmoothBetaGain   = 0.2f;    // relax beta  = 0.1 + gain*s
-
-// Metaball mode: compact Wyvill kernel support R = kMetaKernelScale * seed radius,
-// iso level F = kMetaThreshold, and the seed cap. The 2D region is sampled at
-// ~0.6 brush widths (medial-axis NMS in mask::regionSeeds) and capped so the
-// per-brick kernel sum stays local and the commit cost is bounded.
-static const float  kMetaKernelScale = 2.5f;
-static const float  kMetaThreshold   = 0.5f;
-static const size_t kMetaMaxSeeds    = 512;
-
 static const float kDeg2Rad = 3.14159265358979323846f / 180.0f;
 
 // Orientation gizmo geometry (device pixels), shared by the draw and hit-test.
@@ -75,14 +47,6 @@ static const float kGizmoLen = 34.0f;     // axis length
 static const float kGizmoHandleR = 8.0f;  // tip handle radius
 static const float kGizmoCenterR = 5.0f;  // center disk radius
 static const float kGizmoLineHalf = 2.0f; // axis line half-thickness
-
-// Transform (proxy) gizmo geometry (device pixels). Larger than the orientation
-// gizmo so the handles are easy to grab. Shared by the CPU draw and hit-test.
-static const float kProxyGizmoLen = 60.0f;      // axis arrow / box length
-static const float kProxyGizmoHandleR = 9.0f;   // tip (box) half-size
-static const float kProxyGizmoCenterR = 7.0f;   // center disk radius
-static const float kProxyGizmoLineHalf = 2.5f;  // axis line half-thickness
-static const float kProxyRingR = 46.0f;         // rotate ring radius (px)
 
 // Max vertices in the per-frame screen-space line buffer (bbox + gizmo fit easily).
 static const uint32_t kLineVertsMax = 16384;
@@ -187,82 +151,9 @@ static bool worldToScreen(const QVector3D &w, const QSize &sz, float camDist, QP
     return true;
 }
 
-// World-space unit axes (X/Y/Z), shared by the orientation and proxy gizmos.
+// World-space unit axes (X/Y/Z), shared by the orientation gizmo.
 static const QVector3D kAxisDirW[3] = {QVector3D(1.0f, 0.0f, 0.0f), QVector3D(0.0f, 1.0f, 0.0f),
                                        QVector3D(0.0f, 0.0f, 1.0f)};
-
-// Distance in device pixels from `p` to the segment [a,b].
-static float distToSegPx(const QPointF &p, const QPointF &a, const QPointF &b)
-{
-    const QPointF ab = b - a;
-    const float len2 = float(ab.x() * ab.x() + ab.y() * ab.y());
-    float t = 0.0f;
-    if (len2 > 1e-6f) {
-        const QPointF da = p - a;
-        t = float(da.x() * ab.x() + da.y() * ab.y()) / len2;
-    }
-    t = std::max(0.0f, std::min(1.0f, t));
-    const QPointF proj = a + ab * qreal(t);
-    const float dx = float(p.x() - proj.x());
-    const float dy = float(p.y() - proj.y());
-    return std::sqrt(dx * dx + dy * dy);
-}
-
-// Screen geometry of the transform gizmo for a given mode, computed once on the
-// CPU and shared by the draw and the hit-test (so what is drawn is exactly what
-// is clickable). Move/Scale expose one tip per axis; Rotate exposes a projected
-// 3D ring per axis (closed loop of kRingSegs samples).
-struct ProxyGizmoGeom
-{
-    static constexpr int kRingSegs = 40;
-    bool valid = false;
-    QPointF center;              // projected ghost centroid
-    QPointF tip[3];              // axis ends (Move arrows / Scale boxes)
-    QPointF ring[3][kRingSegs];  // Rotate rings (world-space circles projected)
-};
-
-static void proxyGizmoBuild(const QSize &sz, float camDist, const QMatrix4x4 &ghostModel,
-                            const QVector3D &centroid, GizmoMode mode, ProxyGizmoGeom &g)
-{
-    g = ProxyGizmoGeom{};
-    const QVector3D cw = ghostModel.map(centroid);
-    if (!worldToScreen(cw, sz, camDist, g.center))
-        return;
-    const float depth = camDist - cw.z();
-    const float lenWorld = worldPerPx(depth, sz.height()) * kProxyGizmoLen;
-    for (int i = 0; i < 3; ++i) {
-        const QVector3D aw = ghostModel.mapVector(kAxisDirW[i]);
-        const float l = aw.length();
-        const QVector3D tipw = l > 1e-6f ? cw + aw * (lenWorld / l) : cw;
-        if (!worldToScreen(tipw, sz, camDist, g.tip[i]))
-            return;
-    }
-    if (mode == GizmoMode::Rotate) {
-        const float kPi = 3.14159265358979323846f;
-        const float rWorld = worldPerPx(depth, sz.height()) * kProxyRingR;
-        for (int i = 0; i < 3; ++i) {
-            // World-space axis of the ghost; the ring lies in the plane orthogonal
-            // to it, centred on the ghost centroid (so it tracks the ghost).
-            QVector3D aw = ghostModel.mapVector(kAxisDirW[i]);
-            const float l = aw.length();
-            aw = l > 1e-6f ? aw / l : kAxisDirW[i];
-            const QVector3D ref =
-                std::fabs(aw.x()) < 0.9f ? QVector3D(1.0f, 0.0f, 0.0f) : QVector3D(0.0f, 1.0f, 0.0f);
-            QVector3D u = QVector3D::crossProduct(aw, ref);
-            if (u.lengthSquared() < 1e-8f)
-                u = QVector3D(0.0f, 1.0f, 0.0f);
-            u.normalize();
-            const QVector3D v = QVector3D::crossProduct(aw, u);
-            for (int s = 0; s < ProxyGizmoGeom::kRingSegs; ++s) {
-                const float th = 2.0f * kPi * float(s) / float(ProxyGizmoGeom::kRingSegs);
-                const QVector3D p = cw + (u * std::cos(th) + v * std::sin(th)) * rWorld;
-                if (!worldToScreen(p, sz, camDist, g.ring[i][s]))
-                    return;
-            }
-        }
-    }
-    g.valid = true;
-}
 
 // Build the model-space ray for a cursor position. `modelInv` is the inverse of
 // the active mode's model matrix (TriangleWindow::modelMatrix); the camera stays
@@ -583,11 +474,11 @@ void PlaneRenderer::initSplatResources()
     m_devFuncs->vkDestroyShaderModule(dev, initModule, nullptr);
     m_devFuncs->vkDestroyShaderModule(dev, sortModule, nullptr);
 
-    // Graphics layout: mvp(64) + viewport(16) + params(16) + params2(16) = 112.
+    // Graphics layout: mvp(64) + viewport(8) + pad(8) + params(16) + aoStrength(4) = 100.
     VkPushConstantRange gfxPush{};
     gfxPush.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     gfxPush.offset = 0;
-    gfxPush.size = 112;
+    gfxPush.size = 100;
     VkPipelineLayoutCreateInfo gfxLayoutInfo{};
     gfxLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     gfxLayoutInfo.setLayoutCount = 1;
@@ -678,13 +569,6 @@ void PlaneRenderer::initSplatResources()
     // Rebuild the composite and force a full re-upload: the CPU layers survived a
     // possible device release, but the device-local buffer is brand new/empty.
     m_layers.relayout();
-}
-
-void PlaneRenderer::ensureSplatSize(const QSize &sz)
-{
-    // Forward shading draws the splats directly into the main render pass, so no
-    // per-framebuffer offscreen targets are needed. Kept as a no-op.
-    (void)sz;
 }
 
 void PlaneRenderer::uploadSplatDirty(VkCommandBuffer cb)
@@ -1294,23 +1178,19 @@ void PlaneRenderer::drawSplats(VkCommandBuffer cb)
 
     struct GfxPush {
         float mvp[16];
-        float viewport[4]; // xy = framebuffer size (px); zw = unused
-        float params[4];   // xyz = L_model, w = render mode
-        float params2[4];  // x = unused, y = ao strength, z = unused, w = unused
+        float viewport[2];    // xy = framebuffer size (px)
+        float _padViewport[2]; // align params to a vec4 boundary (GLSL layout)
+        float params[4];      // xyz = L_model, w = render mode
+        float aoStrength;     // AO strength (splatcfg::kAoStrength)
     } pc;
     std::memcpy(pc.mvp, mvp.constData(), sizeof(pc.mvp));
     pc.viewport[0] = float(sz.width());
     pc.viewport[1] = float(sz.height());
-    pc.viewport[2] = 0.0f; // unused
-    pc.viewport[3] = 0.0f; // unused
     pc.params[0] = float(Lmodel.x());
     pc.params[1] = float(Lmodel.y());
     pc.params[2] = float(Lmodel.z());
     pc.params[3] = float(m_renderMode);
-    pc.params2[0] = 0.0f; // unused (no Light slider)
-    pc.params2[1] = splatcfg::kAoStrength;
-    pc.params2[2] = 0.0f; // unused
-    pc.params2[3] = 0.0f;
+    pc.aoStrength = splatcfg::kAoStrength;
 
     m_devFuncs->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_splatPipeline);
     m_devFuncs->vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_splatLayout,
@@ -2316,8 +2196,6 @@ void PlaneRenderer::cancelTransientStroke()
 {
     m_pending = Stroke{};
     m_canvas.clear();
-    m_hover = Nearest{};
-    m_anchor = Nearest{};
     m_pendingCommit = false;
     m_pendingKind = PendingKind::None;
     // Modifier-stroke state must never fire into a swapped-in layer either.
@@ -2473,38 +2351,6 @@ bool PlaneRenderer::sphereTraceModel(const QVector3D &ro, const QVector3D &rd, f
     if (found)
         t = bestT;
     return found;
-}
-
-// Hover/glue disabled (see plan); kept dormant for a future revision. Without an
-// updateHover() call, m_hover stays invalid, so no marker is drawn and the weld
-// anchor (m_anchor) stays invalid.
-void PlaneRenderer::updateHover(const QPointF &cursorDevicePx)
-{
-    m_hover = Nearest{};
-    const QSize sz = m_window->swapChainImageSize();
-    if (sz.isEmpty())
-        return;
-
-    QVector3D ro, rd;
-    cursorRay(sz, m_window->modelMatrix().inverted(), m_window->camDist(), cursorDevicePx, ro, rd);
-
-    float t = 0.0f;
-    if (sphereTraceModel(ro, rd, t) && t <= m_window->camDist() + 0.5f) {
-        m_hover.valid = true;
-        m_hover.screenPx = cursorDevicePx;
-        m_hover.depth = t;
-        m_hover.modelPoint = ro + rd * t;
-    }
-}
-
-void PlaneRenderer::clearHover()
-{
-    m_hover = Nearest{};
-}
-
-void PlaneRenderer::captureAnchor()
-{
-    m_anchor = m_hover;
 }
 
 // --- Screen-space line overlay (load-bbox + transform gizmo) ---------------
@@ -2754,7 +2600,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // contour-only contacts the interior falls back to the camera-plane prior
     // and the body sinks to the middle of the piece. Sampling the interior
     // gives front-surface contacts everywhere, so the stroke sticks to the
-    // visible face. 16x16 = 256 rays (== kGlueMaxSamples budget).
+    // visible face. 16x16 = 256 rays.
     {
         const int G = 16;
         for (int j = 0; j < G; ++j) {
@@ -3420,15 +3266,15 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
     for (int s = 0; s < N; ++s) {
         // Uniform-by-area disk sampling within the compensated radius:
         // rr = sampleRadPx*sqrt(u), th = 2*pi*v.
-        const float u = sprayHash01(nonce + s * 131 + 1, s * 57 + 3);
-        const float v = sprayHash01(nonce + s * 131 + 2, s * 57 + 5);
+        const float u = splatglue::hash01(nonce + s * 131 + 1, s * 57 + 3);
+        const float v = splatglue::hash01(nonce + s * 131 + 2, s * 57 + 5);
         const float rr = sampleRadPx * std::sqrt(u);
         const float th = float(2.0 * kPi) * v;
         const float px = rr * std::cos(th);
         const float py = rr * std::sin(th);
         // Depth budget -> jitter along the view normal (screen position fixed);
         // the rest of the budget is the dab's sigma_z along its final normal.
-        const float wz = (sprayHash01(nonce + s * 131 + 3, s * 57 + 7) - 0.5f) *
+        const float wz = (splatglue::hash01(nonce + s * 131 + 3, s * 57 + 7) - 0.5f) *
                          2.0f * basePlan.jitterHalfWorld;
         const QVector3D mb = modelInv.map(P0 + QVector3D(px * wpp, -py * wpp, 0.0f)) + n * wz;
         placedPos.push_back({ float(mb.x()), float(mb.y()), float(mb.z()) });
@@ -3647,9 +3493,6 @@ void PlaneRenderer::startNextFrame()
 
     // Keep the active-stroke canvas/image sized to the framebuffer (device px).
     ensureCanvasSize(sz);
-    // Keep the splat per-tile buffers sized to the framebuffer.
-    ensureSplatSize(sz);
-
     const float camDist = m_window->camDist();
     const QMatrix4x4 model = m_window->modelMatrix();
 
@@ -3669,7 +3512,6 @@ void PlaneRenderer::startNextFrame()
         }
         m_pendingKind = PendingKind::None;
         m_pending = Stroke{};
-        m_anchor = Nearest{};
     }
 
     // Upload the active stroke texture when it changed (stroke 2D preview).
@@ -3931,31 +3773,6 @@ void PlaneRenderer::startNextFrame()
                                        0, sizeof(opc), &opc);
         m_devFuncs->vkCmdDraw(cb, 6, 1, 0, 0);
     }
-    if (m_hover.valid) {
-        struct MarkerPush {
-            float color[4];
-            float centerPx[2];
-            float halfSizePx[2];
-            float viewportPx[2];
-        } pc;
-        pc.color[0] = 1.0f;
-        pc.color[1] = 1.0f;
-        pc.color[2] = 0.0f;
-        pc.color[3] = 1.0f;
-        pc.centerPx[0] = static_cast<float>(m_hover.screenPx.x());
-        pc.centerPx[1] = static_cast<float>(m_hover.screenPx.y());
-        pc.halfSizePx[0] = 6.0f;
-        pc.halfSizePx[1] = 6.0f;
-        pc.viewportPx[0] = static_cast<float>(sz.width());
-        pc.viewportPx[1] = static_cast<float>(sz.height());
-
-        m_devFuncs->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_markerPipeline);
-        m_devFuncs->vkCmdPushConstants(cb, m_markerLayout,
-                                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                       0, sizeof(pc), &pc);
-        m_devFuncs->vkCmdDraw(cb, 4, 1, 0, 0);
-    }
-
     // Orientation gizmo: 3 colored axes with tip handles + center, top-right.
     if (m_gizmoPipeline) {
         const float gx = static_cast<float>(sz.width()) - kGizmoOff;
@@ -4149,7 +3966,7 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
     // codec already validated layers/active/splat finiteness).
     if (settings.tool < 0 || settings.tool > int(Tool::Erase) || settings.renderMode < 0 ||
         settings.renderMode > int(RenderMode::Neutral) || settings.glueKind < 0 ||
-        settings.glueKind > int(GlueKind::Film))
+        settings.glueKind > int(GlueKind::Classic))
         return false;
 
     m_applyingProject = true;
@@ -4490,18 +4307,10 @@ void TriangleWindow::setEraseDepth(float d)
 
 void TriangleWindow::setGlueKind(GlueKind kind)
 {
-    // Film (2) is deprecated/removed: load it as classic glue.
-    if (kind == GlueKind::Film)
-        kind = GlueKind::Classic;
     m_glueKind = kind;
     m_glueMode = kind != GlueKind::NoGlue;
     markProjectDirty();
     requestRepaint();
-}
-
-void TriangleWindow::setGlueMode(bool on)
-{
-    setGlueKind(on ? GlueKind::Classic : GlueKind::NoGlue);
 }
 
 QVector3D TriangleWindow::cursorWorld() const
@@ -5092,8 +4901,6 @@ void TriangleWindow::mousePressEvent(QMouseEvent *event)
             m_gizmoStart = event->position();
             m_lastPos = event->position();
             m_gizmoHover = elem;
-            if (m_renderer)
-                m_renderer->clearHover();
             requestRepaint();
             return;
         }
@@ -5157,8 +4964,6 @@ void TriangleWindow::mousePressEvent(QMouseEvent *event)
                 const QVector3D p0 = cursorWorld();
                 m_renderer->setStrokePlane(p0, p0, p0, n, QVector3D::dotProduct(p0, n), cursorDepth());
                 m_renderer->setPlaneUser(false);
-                m_renderer->captureAnchor();
-                m_renderer->clearHover();
                 // Freezes the pre-stroke set + hover plane, then paints the 2D preview
                 // on the canvas (committed on release).
                 m_renderer->updateGlueHover(devicePx); // refresh plane ao pressionar
@@ -5168,8 +4973,6 @@ void TriangleWindow::mousePressEvent(QMouseEvent *event)
             } else {
                 // No glue: live emission in 3D, no stroke plane nor canvas.
                 m_renderer->clearStrokePlane();
-                m_renderer->captureAnchor();
-                m_renderer->clearHover();
                 m_lastSplatPx = devicePx;
                 // Fresh tangent state: the press stamp is a click (isotropic);
                 // elongation ramps in with stamp-to-stamp movement.
@@ -5200,8 +5003,6 @@ void TriangleWindow::mousePressEvent(QMouseEvent *event)
                 m_trackball = true;
         }
         m_lastPos = event->position();
-        if (m_renderer)
-            m_renderer->clearHover();
     }
     requestRepaint();
 }

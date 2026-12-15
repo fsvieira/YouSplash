@@ -13,10 +13,6 @@
 //     The 3DGS shaders project this 3D covariance to a 2D screen covariance (EWA)
 //     and evaluate the Gaussian; the CPU reference in splat_project_gate mirrors
 //     that projection formula exactly.
-//   * combineSplats(): a weighted (opacity/volume) merge using the parallel-axis
-//     theorem, re-encoding the combined covariance back into (quat, scale) via a
-//     symmetric 3x3 eigen solve. Used by the 2nd-cut merge; kept here so the
-//     covariance gate can assert centroid/mass/color conservation.
 
 #include "splat_config.hpp"
 
@@ -126,45 +122,6 @@ inline void splatEigenSym3(const float a[9], float eval[3], float evec[9]) {
     }
 }
 
-// Build a (quat, scale) that reconstructs a symmetric covariance `cov` (row-major):
-// eigen-decompose, scale = sqrt(eigenvalue), quat = eigenvector matrix → quaternion.
-inline void splatCovarianceToQuatScale(const float cov[9], float quat[4], float scale[3]) {
-    float eval[3], evec[9];
-    splatEigenSym3(cov, eval, evec);
-    // Ensure a proper rotation (det +1): a reflection would break the quaternion
-    // extraction. Negating one eigenvector column leaves R*diag*R^T unchanged.
-    const float det = evec[0] * (evec[4] * evec[8] - evec[5] * evec[7]) -
-                      evec[1] * (evec[3] * evec[8] - evec[5] * evec[6]) +
-                      evec[2] * (evec[3] * evec[7] - evec[4] * evec[6]);
-    if (det < 0.0f) {
-        evec[2] = -evec[2];
-        evec[5] = -evec[5];
-        evec[8] = -evec[8];
-    }
-    for (int k = 0; k < 3; ++k)
-        scale[k] = std::sqrt(std::max(0.0f, eval[k]));
-    // Rotation matrix whose columns are the eigenvectors → quaternion (Shepperd).
-    const float m00 = evec[0], m01 = evec[1], m02 = evec[2];
-    const float m10 = evec[3], m11 = evec[4], m12 = evec[5];
-    const float m20 = evec[6], m21 = evec[7], m22 = evec[8];
-    const float tr = m00 + m11 + m22;
-    float x, y, z, w;
-    if (tr > 0.0f) {
-        const float S = std::sqrt(tr + 1.0f) * 2.0f;
-        w = 0.25f * S; x = (m21 - m12) / S; y = (m02 - m20) / S; z = (m10 - m01) / S;
-    } else if (m00 > m11 && m00 > m22) {
-        const float S = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
-        w = (m21 - m12) / S; x = 0.25f * S; y = (m01 + m10) / S; z = (m02 + m20) / S;
-    } else if (m11 > m22) {
-        const float S = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
-        w = (m02 - m20) / S; x = (m01 + m10) / S; y = 0.25f * S; z = (m12 + m21) / S;
-    } else {
-        const float S = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
-        w = (m10 - m01) / S; x = (m02 + m20) / S; y = (m12 + m21) / S; z = 0.25f * S;
-    }
-    quat[0] = x; quat[1] = y; quat[2] = z; quat[3] = w;
-}
-
 // Orthonormal tangent basis (t, b) around a unit normal `n` (deterministic):
 // t ⟂ n, b = n × t. Used to build synthetic normals around a view direction.
 inline void splatTangentBasis(const float n[3], float t[3], float b[3]) {
@@ -180,70 +137,6 @@ inline void splatTangentBasis(const float n[3], float t[3], float b[3]) {
     b[0] = n[1] * t[2] - n[2] * t[1];
     b[1] = n[2] * t[0] - n[0] * t[2];
     b[2] = n[0] * t[1] - n[1] * t[0];
-}
-
-// Unit quaternion (x,y,z,w) rotating +Z onto the unit vector `n` (the shortest
-// arc). Deterministic; used to orient a splat's local +Z (the dome axis) to the
-// surface normal. Falls back to a 180-degree flip about X for n ~= -Z.
-inline void quatFromZTo(const float n[3], float q[4]) {
-    const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    float nz = l > 1e-12f ? n[0] / l : 0.0f;
-    float ny = l > 1e-12f ? n[1] / l : 0.0f;
-    float nzz = l > 1e-12f ? n[2] / l : 1.0f;
-    // axis = Z x n = (-n.y, n.x, 0); angle = acos(n.z).
-    float ax = -ny, ay = nz, az = 0.0f;
-    const float al = std::sqrt(ax * ax + ay * ay + az * az);
-    if (al < 1e-8f) {
-        // n parallel to +/-Z.
-        if (nzz >= 0.0f) { q[0] = 0.0f; q[1] = 0.0f; q[2] = 0.0f; q[3] = 1.0f; }
-        else             { q[0] = 1.0f; q[1] = 0.0f; q[2] = 0.0f; q[3] = 0.0f; }
-        return;
-    }
-    ax /= al; ay /= al;
-    const float ang = std::acos(std::max(-1.0f, std::min(1.0f, nzz)));
-    const float s = std::sin(0.5f * ang), c = std::cos(0.5f * ang);
-    q[0] = ax * s; q[1] = ay * s; q[2] = 0.0f; q[3] = c;
-}
-
-// Random unit normal in the hemisphere around unit `n` from two hashes h1,h2 in
-// [0,1]: h2 -> polar (1 = along n, 0 = rim), h1 -> azimuth. Deterministic in
-// (n, h1, h2); used by the free spray brush for a 3D grain look.
-inline void splatHemisphereNormal(const float n[3], float h1, float h2, float out[3]) {
-    float t[3], b[3];
-    splatTangentBasis(n, t, b);
-    const float cosT = std::max(0.0f, std::min(1.0f, h2));
-    const float sinT = std::sqrt(std::max(0.0f, 1.0f - cosT * cosT));
-    const float az = 6.28318530717958647692f * h1;
-    const float ca = std::cos(az), sa = std::sin(az);
-    out[0] = t[0] * ca * sinT + b[0] * sa * sinT + n[0] * cosT;
-    out[1] = t[1] * ca * sinT + b[1] * sa * sinT + n[1] * cosT;
-    out[2] = t[2] * ca * sinT + b[2] * sa * sinT + n[2] * cosT;
-}
-
-// Model-space normal of a depth sheet from its screen-space gradients. `tx`/`ty`
-// are the model-space surface tangents per screen pixel (d pos/d sx, d pos/d sy);
-// `dsdx`/`dsdy` are the sheet depth gradients (along `planeN`) per screen pixel.
-// Returns a unit normal oriented toward `planeN` (== planeN for a flat sheet).
-inline void splatSheetNormal(const float dsdx, const float dsdy, const float planeN[3],
-                             const float tx[3], const float ty[3], float out[3]) {
-    const float dtx = tx[0] * planeN[0] + tx[1] * planeN[1] + tx[2] * planeN[2];
-    const float dty = ty[0] * planeN[0] + ty[1] * planeN[1] + ty[2] * planeN[2];
-    const float dpx[3] = { tx[0] + planeN[0] * (dsdx - dtx),
-                           tx[1] + planeN[1] * (dsdx - dtx),
-                           tx[2] + planeN[2] * (dsdx - dtx) };
-    const float dpy[3] = { ty[0] + planeN[0] * (dsdy - dty),
-                           ty[1] + planeN[1] * (dsdy - dty),
-                           ty[2] + planeN[2] * (dsdy - dty) };
-    float n[3] = { dpx[1] * dpy[2] - dpx[2] * dpy[1],
-                   dpx[2] * dpy[0] - dpx[0] * dpy[2],
-                   dpx[0] * dpy[1] - dpx[1] * dpy[0] };
-    const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (l < 1e-12f) { out[0] = planeN[0]; out[1] = planeN[1]; out[2] = planeN[2]; return; }
-    n[0] /= l; n[1] /= l; n[2] /= l;
-    if (n[0] * planeN[0] + n[1] * planeN[1] + n[2] * planeN[2] < 0.0f) {
-        n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2];
-    }
-    out[0] = n[0]; out[1] = n[1]; out[2] = n[2];
 }
 
 // Blend a coherent fallback normal with a surface (neighbor-PCA) normal by
@@ -270,79 +163,6 @@ inline void blendSplatNormal(const float fallback[3], const float surfN[3], floa
     out[0] = v[0] / l; out[1] = v[1] / l; out[2] = v[2] / l;
 }
 
-// Weighted merge of `n` splats (opacity/volume weighted, parallel-axis theorem).
-// The combined covariance is re-encoded into (quat, scale); color is the weighted
-// mean; opacity saturates (source-over composition 1 - Π(1 - op_i)). Deterministic
-// (pairwise order-independent up to float rounding). Used by the 2nd-cut merge.
-inline Splat combineSplats(const Splat *s, int n) {
-    Splat out{};
-    if (!s || n <= 0)
-        return out;
-    double wsum = 0.0;
-    double c[3] = { 0.0, 0.0, 0.0 };
-    double col[3] = { 0.0, 0.0, 0.0 };
-    double nrm[3] = { 0.0, 0.0, 0.0 };
-    double aoSum = 0.0;
-    double reliefSum = 0.0;
-    double opSat = 1.0;
-    for (int i = 0; i < n; ++i) {
-        const double vol = double(s[i].scale[0]) * s[i].scale[1] * s[i].scale[2];
-        const double w = double(s[i].opacity) * std::max(vol, 1e-12);
-        wsum += w;
-        for (int k = 0; k < 3; ++k) {
-            c[k] += w * s[i].pos[k];
-            col[k] += w * s[i].rgb[k];
-            nrm[k] += w * s[i].normal[k];
-        }
-        aoSum += w * s[i].ao;
-        reliefSum += w * s[i].relief;
-        opSat *= (1.0 - double(s[i].opacity));
-    }
-    if (wsum <= 0.0) {
-        out = s[0];
-        return out;
-    }
-    for (int k = 0; k < 3; ++k) {
-        out.pos[k] = float(c[k] / wsum);
-        out.rgb[k] = float(col[k] / wsum);
-    }
-    // Combined AO: weighted mean (deterministic).
-    out.ao = float(aoSum / wsum);
-    // Combined relief: weighted mean, same weights as AO (deterministic).
-    out.relief = float(reliefSum / wsum);
-    // Combined normal: weighted mean, re-normalized (deterministic).
-    double nl = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
-    if (nl > 1e-12) {
-        out.normal[0] = float(nrm[0] / nl);
-        out.normal[1] = float(nrm[1] / nl);
-        out.normal[2] = float(nrm[2] / nl);
-    } else {
-        for (int k = 0; k < 3; ++k) out.normal[k] = s[0].normal[k];
-    }
-    out.opacity = float(1.0 - opSat);
-    // Combined covariance: weighted sum of (Σ_i + (p_i - c)(p_i - c)^T).
-    double cov[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    for (int i = 0; i < n; ++i) {
-        const double vol = double(s[i].scale[0]) * s[i].scale[1] * s[i].scale[2];
-        const double w = double(s[i].opacity) * std::max(vol, 1e-12);
-        float ci[9];
-        splatCovariance(s[i].quat, s[i].scale, ci);
-        const double d[3] = { double(s[i].pos[0]) - c[0], double(s[i].pos[1]) - c[1],
-                              double(s[i].pos[2]) - c[2] };
-        for (int r = 0; r < 3; ++r)
-            for (int q = 0; q < 3; ++q)
-                cov[r * 3 + q] += w * (double(ci[r * 3 + q]) + d[r] * d[q]);
-    }
-    float covf[9];
-    for (int i = 0; i < 9; ++i)
-        covf[i] = float(cov[i] / wsum);
-    float q[4], sc[3];
-    splatCovarianceToQuatScale(covf, q, sc);
-    for (int k = 0; k < 4; ++k) out.quat[k] = q[k];
-    for (int k = 0; k < 3; ++k) out.scale[k] = sc[k];
-    return out;
-}
-
 // Local frame of a splat cloud: volume/opacity-weighted centroid, the mean-plane
 // normal (smallest-eigenvalue direction of the combined covariance) and the
 // per-axis standard deviations. Used by the splat "cola" (add-mass) brush to grow
@@ -358,8 +178,7 @@ struct SplatFrame {
 
 // Build the local frame of `n` splats. `fallbackNormal` is used (and the computed
 // normal is oriented toward it, so the sign is deterministic) when the cloud is too
-// small or too isotropic for a stable mean plane. Weights are opacity*volume, the
-// same as combineSplats, so the centroid matches a merge.
+// small or too isotropic for a stable mean plane. Weights are opacity*volume.
 inline SplatFrame splatLocalFrame(const Splat *s, int n, const float fallbackNormal[3]) {
     SplatFrame f;
     if (fallbackNormal)

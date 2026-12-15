@@ -169,17 +169,10 @@ target_include_directories(splat_erase_gate PRIVATE src)
 add_executable(splat_modifier_gate tests/splat_modifier_gate.cpp)
 target_include_directories(splat_modifier_gate PRIVATE src)
 
-# Splat covariance gate: Sigma = R*diag(scale^2)*R^T from quat+scale reconstructs
-# via the symmetric eigen solve; combineSplats conserves the weighted centroid /
-# color, uses the parallel-axis theorem and saturates opacity; deterministic.
+# Splat covariance gate: Sigma = R*diag(scale^2)*R^T from quat+scale is symmetric,
+# and for an identity rotation the diagonal equals scale^2.
 add_executable(splat_covariance_gate tests/splat_covariance_gate.cpp)
 target_include_directories(splat_covariance_gate PRIVATE src)
-
-# Splat spray gate: the shared Qt-free generator (src/spray.hpp) keeps its anti-blob
-# bounds when reused for splat emission, encodes the radius 1:1 in world units, is
-# deterministic, and the emitted seeds land in the store with the expected count.
-add_executable(splat_spray_gate tests/splat_spray_gate.cpp src/splat_volume.cpp)
-target_include_directories(splat_spray_gate PRIVATE src)
 
 # Splat projection gate: CPU reference of the shader's finite-difference EWA
 # projection (center + 3 axes -> 2D covariance -> eigen -> quad extents + tile AABB).
@@ -194,8 +187,8 @@ target_include_directories(splat_frame_gate PRIVATE src)
 
 # SplatGlue gate: the Qt-free core of the deferred SplatGlue commit — the shared
 # projection round-trip (projectToMask(maskPointOnPlane(pixel)) == pixel),
-# rejection sampling that only yields points with edt <= 0, determinism, and the
-# Shepard sheet (prior with no contacts, constant reproduction with contacts).
+# rejection sampling that only yields points with edt <= 0, determinism, the
+# front query, and the classic DepthField with its adaptive grid resolution.
 add_executable(splat_glue_gate tests/splat_glue_gate.cpp)
 target_include_directories(splat_glue_gate PRIVATE src)
 
@@ -218,10 +211,9 @@ add_executable(splat_cover_gate tests/splat_cover_gate.cpp)
 target_include_directories(splat_cover_gate PRIVATE src)
 
 # Tool-intent gate: the Qt-free intent layer + executor helpers behind it
-# (src/tool_intent.hpp, splatcfg depth/visual/footprint helpers) — Depth is
-# Size-independent and proportional, legacy thickness migration is lossless,
-# the visual factor mirrors the shader band, and footprint compensation
-# (disk erosion + thin-shrink, medial-band sampling) is deterministic.
+# (src/tool_intent.hpp, splatcfg depth/visual helpers) — Depth is
+# Size-independent and proportional, the visual factor mirrors the shader
+# band, and medial-band sampling of a thin stroke is deterministic.
 add_executable(tool_intent_gate tests/tool_intent_gate.cpp)
 target_include_directories(tool_intent_gate PRIVATE src)
 
@@ -233,18 +225,15 @@ add_executable(brush_executor_gate tests/brush_executor_gate.cpp)
 target_include_directories(brush_executor_gate PRIVATE src)
 
 # Splat normal gate: the Qt-free normal helpers for splat forward shading — the
-# free-spray hemisphere normal (unit, deterministic, in the view hemisphere), the
-# cola sheet-gradient normal, the combineSplats merged normal, quatFromZTo
-# (rotates +Z onto the surface normal), the tangent basis and the per-dab relief
-# dome (centre = N, rim tilts along (t,b), unit).
+# tangent basis, the per-dab relief dome (centre = N, rim tilts along (t,b),
+# unit), and the neighbor-PCA normal estimation.
 add_executable(splat_normal_gate tests/splat_normal_gate.cpp)
 target_include_directories(splat_normal_gate PRIVATE src)
 
-# Splat shading gate: the Qt-free CPU mirror of the preview shade maths
-# (src/splat_shading.hpp; GLSL mirror in shaders/splat.frag) — floor
-# endpoints, grid range/monotonicity of both scalar shades, hue
-# preservation (albedo*shade never exceeds albedo, ratios unchanged), and
-# light-strength clamping.
+# Splat shading gate: the Qt-free CPU mirror of the Neutral preview shade
+# (src/splat_shading.hpp; GLSL mirror in shaders/splat.frag) — anchors, grid
+# range/monotonicity, hue preservation (albedo*shade never exceeds albedo,
+# ratios unchanged), input clamping, and the pinned MatCap tunables.
 add_executable(splat_shading_gate tests/splat_shading_gate.cpp)
 target_include_directories(splat_shading_gate PRIVATE src)
 
