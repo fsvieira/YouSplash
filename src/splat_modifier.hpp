@@ -14,13 +14,12 @@
 //     the projected PRE-STROKE candidate splats (depth = dot(pos, nView),
 //     larger = closer, the Glue convention). Every candidate covers its own
 //     pixel (coverage tol = max(projectedRadiusPx, 4px)), so a candidate's
-//     front query never fails and no SDF fallback is needed.
+//     front query never fails and no fallback field is needed.
 //   * inEraseBand()/inFrontLayer() — the behind-front band tests:
 //     behind = frontDepth(px) - dot(pos, nView) (>= ~0 inside the scene).
 //     Erase carves `[-frontTol, eraseDepth * R_splat]` behind the front;
 //     Flatten/Smooth move only the front layer (`behind <= frontTol +
-//     maxScale`). No SDF volume is an authority here (it would be stale
-//     after any modifier move/carve).
+//     maxScale`).
 //
 // No Qt, no Vulkan: only the EDT array and projected splats are passed in,
 // so tests/splat_modifier_gate.cpp and tests/splat_erase_gate.cpp validate

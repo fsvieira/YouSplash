@@ -118,10 +118,6 @@ public:
     // Freeze the active stroke and, on the next frame, turn the whole 2D region
     // into one deferred SplatGlue splat cloud.
     void commitStroke(bool splatGlue = false);
-    // SplatPaint live emission: a synthetic footprint (`edt`, device px, <=0
-    // inside) is sprayed into a persistent splat cloud on the camera plane
-    // through the mouse (`centerPx`, device px, Y-down). Independent of any SDF
-    // render path. Called per brush stamp during the drag (no canvas/commit).
     // Live dab emission (no-glue mode): resolves the press-frozen intent through
     // the shared brush executor (src/brush_executor.hpp) and places centres on
     // the camera plane through the mouse. `screenTangent`/`tangentStrength`

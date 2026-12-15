@@ -205,7 +205,7 @@ int SplatVolume::removeCulled(float opacityEps) {
 }
 
 int64_t SplatVolume::packCellKey(int cx, int cy, int cz) {
-    // 21 signed bits per axis (two's complement), mirroring SdfVolume::packBrickKey
+    // 21 signed bits per axis (two's complement), mirroring the brick-key packing
     // / brick_hash so the CPU and GPU addressing agree.
     const int64_t mask = (int64_t(1) << 21) - 1;
     const int64_t ux = int64_t(cx) & mask;

@@ -29,10 +29,10 @@
 //   * orbit silhouette deviation (straight strokes only): the same cloud
 //     projected into a side view (screen X = along stroke, vertical =
 //     paint-normal depth) vs the ideal tube rectangle, with the analytic
-//     oracle-slab frame choice per dab (nearest prism face: side wall when
+//     former-slab frame choice per dab (nearest prism face: side wall when
 //     the in-plane distance to the stroke edge is smaller than the distance
 //     to the slab caps — the hypothesized orbit-spike mechanism, in
-//     src/sdf_volume.hpp stampRegion). A shared-header EWA sanity check
+//     the former stampRegion path). A shared-header EWA sanity check
 //     (tests/ewa_ref.hpp, extracted from splat_project_gate) verifies the
 //     projection axes against projectRef.
 // Sparse presets (Points/Mist/Watercolor) are sparse by design: only their
@@ -252,8 +252,8 @@ static void accumulateEllipseAxis(std::vector<float> &acc, int w, int h, float c
 
 // Orbit (side-view) silhouette metrics for a straight horizontal stroke: the
 // cloud is accumulated in (along-stroke X, paint-normal Z) with each dab's
-// frame chosen by the analytic prism nearest-face rule the hidden oracle slab
-// (stampRegion) produces: side-wall normal (frame Z across the stroke, so the
+// frame chosen by the analytic prism nearest-face rule the former slab model
+// produces: side-wall normal (frame Z across the stroke, so the
 // transverse axis lands along Z) when the centre's in-plane distance to the
 // stroke edge is smaller than its distance to the slab caps; cap normal
 // otherwise (vertical axis = visual sigma_z extent). Deviation is vs the

@@ -181,11 +181,11 @@ cmake --build build
 for g in build/*_gate; do "$g" || echo "FAILED: $g"; done
 ```
 
-There are 21 gates (`sdf_region_gate`, `project_gate`, `ply_export_gate`, and
-the `splat_*_gate` family covering the splat store, emission, glue, eraser,
-flatten, smooth, layers, normals, shading (`splat_shading_gate`), projection
-and the hidden SDF oracle, plus
-`tool_intent_gate` and `brush_executor_gate` for the intent/executor layer).
+There are 19 gates (`project_gate`, `ply_export_gate`, the `splat_*_gate`
+family covering the splat store, emission, glue, eraser, flatten, smooth,
+layers, normals, shading (`splat_shading_gate`) and projection, plus
+`tool_intent_gate` and `brush_executor_gate` for the intent/executor layer
+and `trackball_gate` for the navigation sphere).
 See `ARCH.md` §9 for what each one validates.
 
 ## Documentation

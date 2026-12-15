@@ -9,7 +9,7 @@ third-party components it uses or redistributes, and how each is licensed.
 | Vulkan loader / headers | Vulkan SDK license (not bundled) | Compile-time headers only; at runtime the system loader/ICD is used via `QVulkanFunctions`. `vulkan-1.dll` is **not** redistributed — it is provided by the GPU driver on Windows. |
 | `glslangValidator` (glslang-tools) | Build tool (not bundled) | Used only at build time to compile the GLSL shaders to SPIR-V. No glslang code ships in any binary. |
 | MinGW-w64 runtime (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`) | GPLv3 with the GCC Runtime Library Exception (system libraries) | Collected into the Windows folder by `windeployqt`; replaceable DLLs like Qt. |
-| Icons in `assets/icons/` | [CC0-1.0](assets/icons/LICENSE) (public-domain dedication by the author — the most permissive Creative Commons licence; no attribution required) | 9 of the 15 SVGs are embedded via `src/ui/icons.qrc`; the rest are unused source assets kept in the tree. See the audit note below. |
+| Icons in `assets/icons/` | [CC0-1.0](assets/icons/LICENSE) (public-domain dedication by the author — the most permissive Creative Commons licence; no attribution required) | All 10 SVGs are embedded via `src/ui/icons.qrc`. See the audit note below. |
 
 ## Qt LGPLv3 notice and source offer
 
@@ -17,8 +17,10 @@ This program uses the Qt 6 library under the GNU Lesser General Public
 License, version 3. The full license texts are vendored in
 [`licenses/LGPL-3.0.txt`](licenses/LGPL-3.0.txt) and
 [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt), and are copied into every
-Windows release folder (`licenses/` next to `yousplash.exe`) by
-`cross/build.sh`, together with `NOTICE` and `LICENSE`.
+release artefact by the shared packaging step
+(`packaging/bundle-licenses.sh`, used by `cross/build.sh` for Windows and
+`packaging/linux/build-appimage.sh` for the AppImage), together with
+`NOTICE` and `LICENSE`.
 
 - **Exact version shipped (Windows):** Qt **6.12.0**, as pinned by the
   `docker.io/dalogik/qt-docker:qt6.12.0-win64-mingw` base image in
@@ -43,7 +45,7 @@ Windows release folder (`licenses/` next to `yousplash.exe`) by
 
 ## Icons audit
 
-`assets/icons/*.svg` (15 files, 9 embedded in the app) were audited for
+`assets/icons/*.svg` (10 files, all embedded in the app) were audited for
 provenance before publication: none contains author/creator metadata, XML
 comments, embedded `id`s from an editor, or licence/attribution text, and
 the files share a consistent hand-drawn style (same palette and stroke

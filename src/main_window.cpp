@@ -709,7 +709,7 @@ bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float
     // Two-phase modifier commit (Flatten/Smooth/Erase): ONE application over
     // the whole painted screen region. Selection is screen-region projection
     // + front-relative depth (src/splat_modifier.hpp), never a 3D ball/shell
-    // around a marching stamp centre, and no SDF volume is consulted.
+    // around a marching stamp centre.
     // Strength is the TOTAL
     // effect of the stroke, so drag speed and stamp overlap do not compound.
     if (sz.isEmpty())
@@ -2578,7 +2578,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     vf.fbW = sz.width();
     vf.fbH = sz.height();
 
-    // --- Contacts: SDF surface + pre-stroke splats under the region -----------
+    // --- Contacts: splat-cloud front traces + pre-stroke splats under the region -
     // Two gathers with different roles: `hitNear` is the union over the
     // effective-hit layers and feeds ONLY the projected contacts (placement);
     // `activeNear` is today's active-only gather and feeds ONLY the PCA
@@ -2588,14 +2588,14 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     std::vector<Splat> hitNear;
 
     // Projected contacts, the single contact source for BOTH the per-sample front
-    // query ("never behind") and the depth field D(x,y): the SDF grid hits plus
-    // every pre-stroke splat projected near the region. For each sample pixel we
+    // query ("never behind") and the depth field D(x,y): the grid front traces
+    // plus every pre-stroke splat projected near the region. For each sample pixel we
     // take the front-most contact within the brush tolerance, so a camera ray
-    // that finds no SDF surface of its own still sticks to the existing cloud
+    // that finds no front hit of its own still sticks to the existing cloud
     // ("glue over glue") and never sinks behind the mass.
     std::vector<splatglue::ProjSplat> projSplats;
 
-    // (a) SDF surface: sphere-trace a GRID over the WHOLE filled region (not
+    // (a) Splat front surface: sphere-trace a GRID over the WHOLE filled region (not
     // just the contour). A filled stroke's interior has no contour, so with
     // contour-only contacts the interior falls back to the camera-plane prior
     // and the body sinks to the middle of the piece. Sampling the interior
@@ -2875,9 +2875,9 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // per-stroke fallback), so it is not built here.
 
     // --- Place each splat: snap to the front (never behind), jitter along ray -
-    // Per sample we take the front depth along its own camera ray (SDF + existing
-    // splats) and stick to it; only over the void does the Shepard sheet (camera
-    // plane) drive the depth. The thickness jitter is capped so a stuck splat
+    // Per sample we take the front depth along its own camera ray (front trace +
+    // existing splats) and stick to it; only over the void does the depth field
+    // (camera-plane prior) drive the depth. The thickness jitter is capped so a stuck splat
     // cannot sink behind the mass.
     const float *modelInvArr = modelInv.constData();
     // Cola: ONE coherent surface normal per stamp from the local cloud geometry
@@ -2925,7 +2925,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         QVector3D ro, rd;
         cursorRay(sz, modelInv, camDist, QPointF(sx, sy), ro, rd);
 
-        // (1) Front mass along this sample's ray: the frontmost SDF surface and
+        // (1) Front mass along this sample's ray: the frontmost splat-cloud surface and
         // the closest pre-stroke splat whose projected disk covers the pixel.
         // Depth is along nView (larger = closer), so the front is the maximum.
         // hasFront=false means this pixel found no mass of its own and follows the
@@ -3412,7 +3412,7 @@ void PlaneRenderer::updateGlueHover(const QPointF &cursorDevicePx)
         return;
     const QVector3D rdN = rd / rayLen;
 
-    // Frontmost hit along the ray (world t). Start with the SDF surface.
+    // Frontmost hit along the ray (world t). Start with the splat-cloud front.
     float bestT = 1e30f;
     bool found = false;
     {
