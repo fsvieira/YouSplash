@@ -1,6 +1,5 @@
 #pragma once
 
-#include "sdf_volume.hpp"
 #include "splat_volume.hpp"
 
 #include <cstddef>
@@ -17,8 +16,7 @@
 //
 // Each layer owns its own SplatVolume (the source of truth for that layer's
 // splats), so brushes that operate on the active layer stay isolated from the
-// others. Each layer also carries a persisted SdfVolume oracle field, retained
-// solely for project-format compatibility (see the member below).
+// others.
 //
 // COMPOSITE MIRROR
 // ----------------
@@ -36,12 +34,6 @@ struct SplatLayer {
     // emitted/normalled (those stay active-only). Default ON.
     bool hit = true;
     SplatVolume volume;
-    // Persisted oracle field, retained ONLY for project-format compatibility:
-    // it is serialized per layer, so removing it would be a format bump.
-    // Emission no longer stamps or samples it (normals come from neighbor PCA,
-    // AO from density); new drawings serialize an empty oracle. Removal is a
-    // deferred follow-up.
-    SdfVolume oracle;
     // Cell key (emission cell) -> absolute indices into the composite where this
     // layer's splats live. Rebuilt by relayout(); appended to by emission.
     std::unordered_map<int64_t, std::vector<size_t>> localIndex;
@@ -94,8 +86,6 @@ public:
     const SplatLayer &activeLayer() const { return m_layers[m_active]; }
     SplatVolume &activeVolume() { return m_layers[m_active].volume; }
     const SplatVolume &activeVolume() const { return m_layers[m_active].volume; }
-    SdfVolume &activeOracle() { return m_layers[m_active].oracle; }
-    const SdfVolume &activeOracle() const { return m_layers[m_active].oracle; }
 
     // --- Capacity / counts (the device buffer is a single global budget) -------
     size_t residentSplats() const;   // sum over ALL layers (visible or not)
@@ -153,7 +143,7 @@ public:
     // Next auto-generated "Camada N" id (preserved across save/load so new
     // layer names never collide with restored ones).
     int nextLayerId() const { return m_nextLayerId; }
-    // Replace the whole layer set (already-restored volumes/oracles), set the
+    // Replace the whole layer set (already-restored volumes), set the
     // active index and nextLayerId, then relayout() (rebuilds the composite
     // and forces a full GPU re-upload). No-op on an empty layer list.
     void replaceAll(std::vector<SplatLayer> layers, size_t active, int nextLayerId);

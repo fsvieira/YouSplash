@@ -104,8 +104,6 @@ add_executable(yousplash
     src/main.cpp
     src/main_window.cpp
     src/canvas.cpp
-    src/sdf.cpp
-    src/sdf_volume.cpp
     src/splat_volume.cpp
     src/splat_layers.cpp
     src/project_io.cpp
@@ -138,16 +136,6 @@ if(YOUSPLASH_PORTABLE)
 endif()
 
 target_link_libraries(yousplash PRIVATE Qt6::Gui Qt6::Widgets Qt6::Svg Vulkan::Vulkan Threads::Threads)
-
-# Region-extrude gate: the 1:1 "surface + extrude" Add path (stampRegion). A
-# synthetic full-square mask region must produce a solid slab whose footprint
-# equals the drawn region (no halfWidth inflation), empty beyond the halo,
-# thickness = 2*halfThick, an internal hole stays empty, ~1-Lipschitz with an
-# exact-empty far halo, a thin line becomes a thin wall, and two blobs are both
-# filled; deterministic.
-add_executable(sdf_region_gate tests/sdf_region_gate.cpp src/sdf.cpp src/sdf_volume.cpp)
-target_include_directories(sdf_region_gate PRIVATE src)
-target_link_libraries(sdf_region_gate PRIVATE Threads::Threads)
 
 # Splat-volume gate: the persistent-splat store (src/splat_volume). Emission is
 # capped, buckets/dirty are correct, the AABB grows, packing round-trips and
@@ -190,7 +178,7 @@ target_include_directories(splat_covariance_gate PRIVATE src)
 # Splat spray gate: the shared Qt-free generator (src/spray.hpp) keeps its anti-blob
 # bounds when reused for splat emission, encodes the radius 1:1 in world units, is
 # deterministic, and the emitted seeds land in the store with the expected count.
-add_executable(splat_spray_gate tests/splat_spray_gate.cpp src/splat_volume.cpp src/sdf.cpp src/sdf_volume.cpp)
+add_executable(splat_spray_gate tests/splat_spray_gate.cpp src/splat_volume.cpp)
 target_include_directories(splat_spray_gate PRIVATE src)
 
 # Splat projection gate: CPU reference of the shader's finite-difference EWA
@@ -266,15 +254,15 @@ target_include_directories(splat_shading_gate PRIVATE src)
 # others; dirty cells map to the active segment only; erase compaction rebuilds
 # the composite; the global cap is summed across layers; determinism.
 add_executable(splat_layers_gate tests/splat_layers_gate.cpp src/splat_layers.cpp
-    src/splat_volume.cpp src/sdf.cpp src/sdf_volume.cpp)
+    src/splat_volume.cpp)
 target_include_directories(splat_layers_gate PRIVATE src)
 target_link_libraries(splat_layers_gate PRIVATE Threads::Threads)
 
 # Project gate: the Qt-free `.yousplash` codec (src/project_io) - round-trip of
-# layers/splats/oracle with deterministic bytes, transactional CRC/length/
+# layers/splats with deterministic bytes, transactional CRC/length/
 # version validation, and the raw restore APIs; no Qt/Vulkan.
 add_executable(project_gate tests/project_gate.cpp src/project_io.cpp src/splat_layers.cpp
-    src/splat_volume.cpp src/sdf.cpp src/sdf_volume.cpp)
+    src/splat_volume.cpp)
 target_include_directories(project_gate PRIVATE src)
 target_link_libraries(project_gate PRIVATE Threads::Threads)
 
@@ -284,6 +272,6 @@ target_link_libraries(project_gate PRIVATE Threads::Threads)
 # f_dc, logit opacity, log scale, wxyz rot, normalized normal) decoded by
 # property name, degenerate quat/scale/normal edges, empty set, determinism.
 add_executable(ply_export_gate tests/ply_export_gate.cpp src/ply_export.cpp src/splat_layers.cpp
-    src/splat_volume.cpp src/sdf.cpp src/sdf_volume.cpp)
+    src/splat_volume.cpp)
 target_include_directories(ply_export_gate PRIVATE src)
 target_link_libraries(ply_export_gate PRIVATE Threads::Threads)

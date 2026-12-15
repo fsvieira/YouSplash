@@ -57,7 +57,7 @@ static SprayParams makeParams(float refHalfWidth, float halfThick, float thickne
 static void testBounds() {
     std::printf("--- generation: r / spacing / layers within anti-blob bounds ---\n");
     const std::vector<float> edt = bandEdt();
-    const float rMin = 2.0f * sdfcfg::kVoxelSize;
+    const float rMin = 2.0f * splatcfg::kVoxelSize;
     for (const float density : {0.0f, 0.5f, 1.0f}) {
         const SprayResult r = sprayGenerate(edt.data(), kFb, kFb, makeParams(0.03f, 0.01f, 0.5f, density));
         CHECK(!r.seeds.empty(), "gen: seeds produced");
@@ -82,7 +82,7 @@ static void testOverflowGrowsSpacing() {
     const SprayResult r = sprayGenerate(edt.data(), kFb, kFb, makeParams(0.01f, 0.001f, 0.5f, 1.0f));
     CHECK(!r.seeds.empty(), "cap: seeds produced");
     CHECK(r.seeds.size() <= spraycfg::kMaxSeeds, "cap: count <= kMaxSeeds after overflow");
-    const float rMax = std::max(2.0f * sdfcfg::kVoxelSize, std::min(0.5f * 0.01f, spraycfg::kRadiusCap));
+    const float rMax = std::max(2.0f * splatcfg::kVoxelSize, std::min(0.5f * 0.01f, spraycfg::kRadiusCap));
     CHECK(r.rWorld <= rMax + 1e-6f, "cap: radius never grown to fit the budget");
 }
 

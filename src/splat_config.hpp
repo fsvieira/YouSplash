@@ -10,8 +10,8 @@
 // sizes below are compiled into C++ only, so the two sides cannot desync on
 // them (the shader derives everything it needs from the push constants).
 //
-// This mirrors the style of src/sdf_config.hpp: one place to tune the prototype,
-// Qt-free so the gates can include it without Qt or Vulkan.
+// One place to tune the prototype, Qt-free so the gates can include it
+// without Qt or Vulkan.
 namespace splatcfg {
 
 // --- Spatial buckets (CPU storage) ------------------------------------------
@@ -19,6 +19,13 @@ namespace splatcfg {
 // center falls in it. The cell size is deliberately a few splat radii across so
 // a stroke touches a bounded number of cells and the dirty set stays local.
 inline constexpr float kCellSize = 0.02f;   // world units per bucket cell edge
+
+// Emission floor: the smallest half-thickness an emission site may use is
+// 2*kVoxelSize (halfThicknessWorld floors), and the settings JSON guard in
+// main.cpp validates kVoxelSize/kBrick against these values — keep writer and
+// validator in sync if they ever change.
+inline constexpr float kVoxelSize = 0.0025f; // world units (emission floor reference)
+inline constexpr int   kBrick     = 8;       // settings-JSON guard only (no brick grid)
 
 // --- GPU persistent buffer --------------------------------------------------
 // Fixed device-local capacity (a free-list reuses slots, like the atlas). The

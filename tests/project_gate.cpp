@@ -2,12 +2,11 @@
 // Validates the Qt-free `.yousplash` codec (src/project_io) and the raw restore
 // APIs it builds on:
 //   * round-trip: 3 layers (one hidden, one empty, renamed non-ASCII name,
-//     active = middle), anisotropic + cell-crossing moved splats, oracle
-//     bricks via setVoxel + non-zero merge radius;
+//     active = middle), anisotropic + cell-crossing moved splats;
 //   * byte-identical re-serialization of the loaded data;
-//   * restore into SplatLayers preserves counts/radii/oracle sampling;
-//   * rejections (CRC flip, truncated, bad magic, version 99, version 1, splat count
-//     over cap, NaN splat, duplicate brick key) fail transactionally with
+//   * restore into SplatLayers preserves counts/radii;
+//   * rejections (CRC flip, truncated, bad magic, versions 99/1/2/3, splat count
+//     over cap, NaN splat) fail transactionally with
 //     no partial ProjectData;
 //   * an empty project round-trips.
 //
@@ -109,7 +108,7 @@ static void fixSectionCrc(std::vector<uint8_t> &b, size_t sectionStart) {
 // pre-filled with a sentinel and must be untouched on failure.
 static void expectReject(const std::vector<uint8_t> &bytes, ProjectError want, const char *msg) {
     ProjectData out;
-    out.layers.push_back(ProjectLayerData{"SENTINEL", true, true, {}, {}, 0.0f});
+    out.layers.push_back(ProjectLayerData{"SENTINEL", true, true, {}});
     out.activeLayer = 0;
     ProjectErrorInfo err;
     const bool ok = deserializeProject(bytes, out, err);
@@ -121,8 +120,8 @@ static void expectReject(const std::vector<uint8_t> &bytes, ProjectError want, c
 
 int main() {
     // --- Build a 3-layer source scene ---------------------------------------
-    // Layer 0: visible, renamed non-ASCII, anisotropic + moved splats, oracle.
-    // Layer 1 (active, middle): visible, splats + oracle + merge radius.
+    // Layer 0: visible, renamed non-ASCII, anisotropic + moved splats.
+    // Layer 1 (active, middle): visible, splats.
     // Layer 2: hidden and empty.
     SplatLayers src;
     src.addLayer(); // 2 layers, active 1
@@ -149,11 +148,6 @@ int main() {
             sp.pos[0] += 0.002f; // cross into the neighbouring cell
             return true;
         });
-        SdfVolume &oracle = src.activeLayer().oracle;
-        oracle.setVoxel(0, 0, 0, -0.001f, 0xFF0000FFu);
-        oracle.setVoxel(3, -2, 5, 0.002f, 0x00FF00FFu);
-        oracle.setVoxel(-9, 7, -4, 0.0f, 0x0000FFFFu); // different bricks, negatives
-        src.activeLayer().oracle.setMergeRadius(0.0015f);
     }
 
     src.setActive(1);
@@ -162,10 +156,6 @@ int main() {
         raw.push_back(mkSplat(0.1f, 0.0f, 0.0f, 0.008f, 0.008f, 0.003f, 1.0f));
         raw.push_back(mkSplat(0.1f, 0.03f, 0.0f, 0.008f, 0.006f, 0.006f, 0.5f));
         src.activeVolume().restoreFromSplats(raw);
-        SdfVolume &oracle = src.activeLayer().oracle;
-        oracle.setVoxel(10, 10, 10, -0.003f, 0x11223344u);
-        oracle.setVoxel(11, 9, 12, 0.001f, 0x55667788u);
-        src.activeLayer().oracle.setMergeRadius(0.0037f);
     }
 
     src.setHit(1, false); // mixed hit flags: OFF on the active (middle) layer
@@ -208,13 +198,8 @@ int main() {
         for (size_t i = 0; i < 3; ++i) {
             CHECK(multisetEqual(loaded.layers[i].splats, data.layers[i].splats),
                   "loaded: per-layer splat multiset identical");
-            CHECK(loaded.layers[i].mergeRadius == data.layers[i].mergeRadius,
-                  "loaded: merge radius identical");
-            CHECK(loaded.layers[i].oracleBricks.size() == data.layers[i].oracleBricks.size(),
-                  "loaded: oracle brick count identical");
         }
-        CHECK(loaded.layers[1].mergeRadius == 0.0037f, "loaded: non-zero merge radius");
-        CHECK(loaded.layers[2].splats.empty() && loaded.layers[2].oracleBricks.empty(),
+        CHECK(loaded.layers[2].splats.empty(),
               "loaded: empty layer stays empty");
     }
 
@@ -236,26 +221,6 @@ int main() {
         CHECK(!restored.layer(2).visible, "restore: hidden layer stays hidden");
         CHECK(restored.layer(0).hit && !restored.layer(1).hit && restored.layer(2).hit,
               "restore: hit flags round-trip (mixed)");
-        // Oracle sampling equality over the brick extents used above. The
-        // source oracle of a non-active layer is only readable via layer().
-        const int probes[3][3] = {{0, 0, 0}, {3, -2, 5}, {-9, 7, -4}};
-        for (const auto &p : probes) {
-            CHECK(restored.layer(0).oracle.distAt(p[0], p[1], p[2]) ==
-                      src.layer(0).oracle.distAt(p[0], p[1], p[2]),
-                  "restore: oracle distAt identical (layer 0)");
-            CHECK(restored.layer(0).oracle.colorAt(p[0], p[1], p[2]) ==
-                      src.layer(0).oracle.colorAt(p[0], p[1], p[2]),
-                  "restore: oracle colorAt identical (layer 0)");
-        }
-        CHECK(restored.layer(1).oracle.distAt(10, 10, 10) == src.layer(1).oracle.distAt(10, 10, 10),
-              "restore: oracle distAt identical (layer 1)");
-        CHECK(restored.layer(1).oracle.mergeRadius() == 0.0037f, "restore: merge radius");
-        CHECK(restored.layer(0).oracle.bricks().size() == src.layer(0).oracle.bricks().size(),
-              "restore: brick count identical");
-        CHECK(restored.layer(0).oracle.boundsMin().x == src.layer(0).oracle.boundsMin().x &&
-                  restored.layer(0).oracle.boundsMax().z == src.layer(0).oracle.boundsMax().z,
-              "restore: oracle bounds identical");
-        CHECK(restored.layer(0).oracle.dirtyBricks().empty(), "restore: oracle not dirty");
     }
 
     // --- Rejections -----------------------------------------------------------
@@ -296,10 +261,16 @@ int main() {
         expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 2 (no migration)");
     }
     {
+        std::vector<uint8_t> bad = bytes;
+        putU32At(bad, 8, 3); // formatVersion v3: rejected by the v4 bump, no migration
+        fixHeaderCrc(bad);
+        expectReject(bad, ProjectError::UnsupportedVersion, "reject: version 3 (no migration)");
+    }
+    {
         // Splat count over the global cap: tamper the (single-layer) count
         // and fix the section CRC. The reader must reject the file whole.
         ProjectData one;
-        one.layers.push_back(ProjectLayerData{"L", true, true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}, {}, 0.0f});
+        one.layers.push_back(ProjectLayerData{"L", true, true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}});
         one.activeLayer = 0;
         one.nextLayerId = 2;
         one.metadataBytes = {'{', '}'};
@@ -315,7 +286,7 @@ int main() {
     {
         // Hit byte > 1: tamper the (single-layer) hit byte and fix the CRC.
         ProjectData one;
-        one.layers.push_back(ProjectLayerData{"L", true, true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}, {}, 0.0f});
+        one.layers.push_back(ProjectLayerData{"L", true, true, {mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f)}});
         one.activeLayer = 0;
         one.nextLayerId = 2;
         one.metadataBytes = {'{', '}'};
@@ -332,20 +303,10 @@ int main() {
         ProjectData nanData;
         Splat sp = mkSplat(0, 0, 0, 0.01f, 0.01f, 0.01f, 1.0f);
         sp.pos[0] = std::numeric_limits<float>::quiet_NaN();
-        nanData.layers.push_back(ProjectLayerData{"L", true, true, {sp}, {}, 0.0f});
+        nanData.layers.push_back(ProjectLayerData{"L", true, true, {sp}});
         nanData.activeLayer = 0;
         nanData.nextLayerId = 2;
         expectReject(serializeProject(nanData), ProjectError::InvalidData, "reject: NaN splat float");
-    }
-    {
-        ProjectData dup;
-        ProjectOracleBrick b1{SdfVolume::packBrickKey(1, 2, 3), SdfVolume::Brick{}};
-        ProjectOracleBrick b2 = b1;
-        b2.brick.dist[0] = 0.5f;
-        dup.layers.push_back(ProjectLayerData{"L", true, true, {}, {b1, b2}, 0.0f});
-        dup.activeLayer = 0;
-        dup.nextLayerId = 2;
-        expectReject(serializeProject(dup), ProjectError::InvalidData, "reject: duplicate brick key");
     }
     {
         // Header CRC tamper (flipped version byte, CRC not fixed).

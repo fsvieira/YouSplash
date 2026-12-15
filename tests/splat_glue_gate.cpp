@@ -62,12 +62,12 @@ int main() {
         const int w = 64, h = 48;
         const ViewFrame vf = makeFrame(w, h);
         const float modelInv[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        const sdf::Vec n{0.0f, 0.0f, 1.0f};
+        const Vec n{0.0f, 0.0f, 1.0f};
         const float planeD = 0.0f;
         const float px[3] = {10.0f, 8.0f, 40.0f};
         const float py[3] = {5.0f, 30.0f, 63.0f};
         for (int k = 0; k < 3; ++k) {
-            sdf::Vec P;
+            Vec P;
             const bool ok = maskPointOnPlane(vf, modelInv, n, planeD, px[k], py[k], P);
             CHECK(ok, "roundtrip: maskPointOnPlane succeeds");
             float sx = -1.0f, sy = -1.0f;
@@ -77,8 +77,8 @@ int main() {
                   "roundtrip: projected pixel matches input");
         }
         // A grazing ray (plane normal perpendicular to the ray) must fail.
-        sdf::Vec P;
-        const bool grazing = maskPointOnPlane(vf, modelInv, sdf::Vec{1.0f, 0.0f, 0.0f}, 0.0f,
+        Vec P;
+        const bool grazing = maskPointOnPlane(vf, modelInv, Vec{1.0f, 0.0f, 0.0f}, 0.0f,
                                               0.5f * float(w), 0.5f * float(h), P);
         // For an identity model the ray through the centre has dirWorld ~ (0,0,-1);
         // dot with (1,0,0) is ~0 -> grazing -> false (or a valid but far point is

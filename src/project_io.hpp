@@ -1,6 +1,5 @@
 #pragma once
 
-#include "sdf_volume.hpp"
 #include "splat_layers.hpp"
 
 #include <cstdint>
@@ -8,7 +7,7 @@
 #include <string>
 #include <vector>
 
-// Project persistence codec for `.yousplash` files (format v3). Qt-free and
+// Project persistence codec for `.yousplash` files (format v4). Qt-free and
 // Vulkan-free so tests/project_gate.cpp can validate the round-trip without
 // the app. All integers/floats are written little-endian field by field
 // (never struct dumps) for Linux/Windows portability.
@@ -21,17 +20,14 @@
 //                   splatSeed u32, then opaque metadata bytes (JSON owned by
 //                   the app layer; the codec treats them as opaque)
 //     2 = layer (repeated in layer-list order): nameLen u32 + UTF-8 name,
-//                   visible u8, hit u8, splatCount u32, splatCount x 20 float32 LE,
-//                   mergeRadius f32, brickCount u32, per brick: key i64 LE,
-//                   dist[kBrick^3] f32 LE, color[kBrick^3] u32 LE
+//                   visible u8, hit u8, splatCount u32, splatCount x 20 float32 LE
 //     3 = end: zero-length terminator (trailing bytes are an error)
 //
 // Writing is deterministic for a given ProjectData: splats are written in
 // vector order (the app collects them bucket-by-bucket with cell keys sorted
-// ascending), bricks are sorted by key ascending here. Re-serializing
-// deserialized data is byte-identical.
+// ascending). Re-serializing deserialized data is byte-identical.
 
-inline constexpr uint32_t kProjectFormatVersion = 3;
+inline constexpr uint32_t kProjectFormatVersion = 4;
 
 enum class ProjectError {
     None,
@@ -54,18 +50,11 @@ struct ProjectErrorInfo {
     bool ok() const { return code == ProjectError::None; }
 };
 
-struct ProjectOracleBrick {
-    int64_t key = 0;
-    SdfVolume::Brick brick{};
-};
-
 struct ProjectLayerData {
     std::string name;
     bool visible = true;
     bool hit = true;
     std::vector<Splat> splats;
-    std::vector<ProjectOracleBrick> oracleBricks;
-    float mergeRadius = 0.0f;
 };
 
 struct ProjectData {
@@ -82,7 +71,7 @@ struct ProjectData {
 // CRC32 (IEEE, reflected polynomial 0xEDB88320), exposed for tests/tools.
 uint32_t projectCrc32(const uint8_t *data, size_t len);
 
-// Serialize (deterministic; bricks sorted by key). Does not validate the
+// Serialize (deterministic). Does not validate the
 // finite/cap invariants of the payload data itself - those are enforced on
 // load - so tests can craft invalid files through this writer.
 std::vector<uint8_t> serializeProject(const ProjectData &data);
@@ -97,13 +86,12 @@ bool deserializeProject(std::span<const uint8_t> data, ProjectData &out,
 
 // Snapshot a SplatLayers into ProjectData: layers in list order, splats per
 // layer bucket-by-bucket with cell keys sorted ascending (within-bucket
-// order preserved), oracle bricks sorted by key. activeLayer/nextLayerId
-// come from the layers; splatSeed/metadataBytes are left for the caller.
+// order preserved). activeLayer/nextLayerId come from the layers;
+// splatSeed/metadataBytes are left for the caller.
 ProjectData collectProjectData(const SplatLayers &layers);
 
 // Build a SplatLayers from ProjectData (restore by current splat position,
-// oracle bricks restored without dirty state, then relayout()). Returns
-// false without touching `layers` when the data is invalid (no layers,
-// active index out of range, total splats over cap, non-finite floats,
-// duplicate brick keys, negative merge radius).
+// then relayout()). Returns false without touching `layers` when the data
+// is invalid (no layers, active index out of range, total splats over cap,
+// non-finite floats).
 bool restoreProjectLayers(SplatLayers &layers, const ProjectData &data);

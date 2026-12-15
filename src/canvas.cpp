@@ -35,7 +35,7 @@ void Canvas::resize(int width, int height)
 }
 
 void Canvas::stamp(int cx, int cy, int radius, const QColor &color, float hardness,
-                   sdf::BrushTip tip, bool maxComposite)
+                   bool maxComposite)
 {
     if (radius < 1)
         radius = 1;
@@ -51,10 +51,7 @@ void Canvas::stamp(int cx, int cy, int radius, const QColor &color, float hardne
 
     // Soft brush: coverage is 1 inside `hardness` of the radius and feathers to 0
     // at the rim (d/r = 1) with a smoothstep. hardness = 1 gives a hard disk (1px
-    // AA via the smoothstep guard). The coverage distance is the Euclidean radius
-    // for Circle/Sphere and the Chebyshev (max) metric for Cube, which turns the
-    // disk into a square of side 2*radius.
-    const bool square = tip == sdf::BrushTip::Cube;
+    // AA via the smoothstep guard). The coverage distance is the Euclidean radius.
     const float r  = static_cast<float>(radius);
     const float r2 = r * r;
     const int x0 = qMax(0, cx - radius);
@@ -69,7 +66,7 @@ void Canvas::stamp(int cx, int cy, int radius, const QColor &color, float hardne
             const float d2 = dx * dx + dy * dy;
             if (d2 > r2)
                 continue;
-            const float dist = square ? qMax(std::fabs(dx), std::fabs(dy)) : std::sqrt(d2);
+            const float dist = std::sqrt(d2);
             const float q   = dist / r; // 0 center .. 1 rim
             const float cov = 1.0f - smoothstep(hardness, 1.0f, q);
             const int   ea  = static_cast<int>(sa * cov + 0.5f);

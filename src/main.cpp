@@ -97,7 +97,6 @@ QByteArray buildProjectMetadataJson(const TriangleWindow &window, const ProjectD
     brush[QStringLiteral("alpha")] = window.brushAlpha();
     brush[QStringLiteral("hardness")] = double(window.brushHardness());
     brush[QStringLiteral("depth")] = window.brushDepth();
-    brush[QStringLiteral("tip")] = int(window.brushTip());
     root[QStringLiteral("brush")] = brush;
 
     QJsonObject splat;
@@ -131,8 +130,8 @@ QByteArray buildProjectMetadataJson(const TriangleWindow &window, const ProjectD
     root[QStringLiteral("bgWhite")] = window.backgroundWhite();
 
     root[QStringLiteral("kCellSize")] = double(splatcfg::kCellSize);
-    root[QStringLiteral("kVoxelSize")] = double(sdfcfg::kVoxelSize);
-    root[QStringLiteral("kBrick")] = int(sdfcfg::kBrick);
+    root[QStringLiteral("kVoxelSize")] = double(splatcfg::kVoxelSize);
+    root[QStringLiteral("kBrick")] = int(splatcfg::kBrick);
 
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
@@ -207,10 +206,10 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
         std::fabs(num - double(splatcfg::kCellSize)) > 1e-6)
         return fail("kCellSize does not match this build");
     if (!getNumber(QStringLiteral("kVoxelSize"), num) ||
-        std::fabs(num - double(sdfcfg::kVoxelSize)) > 1e-9)
+        std::fabs(num - double(splatcfg::kVoxelSize)) > 1e-9)
         return fail("kVoxelSize does not match this build");
     if (!getNumber(QStringLiteral("kBrick"), num) || !isIntegral(num) ||
-        num != double(sdfcfg::kBrick))
+        num != double(splatcfg::kBrick))
         return fail("kBrick does not match this build");
 
     QJsonArray arr;
@@ -310,11 +309,6 @@ bool parseProjectMetadata(const ProjectData &data, ProjectSettings &out, QString
             return fail("brush thickness is out of range");
         s.brushDepth = splatcfg::legacyThicknessToDepth(float(thickness), s.brushRadius);
     }
-    if (!getObjectNumber(brush, QStringLiteral("tip"), num) || !isIntegral(num) ||
-        !inRange(num, 0, 2))
-        return fail("brush tip is out of range");
-    s.tip = int(num);
-
     const QJsonValue splatVal = root.value(QStringLiteral("splat"));
     if (!splatVal.isObject())
         return fail("splat settings are missing");

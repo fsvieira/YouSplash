@@ -14,10 +14,7 @@ constexpr uint32_t kHeaderSize = 28; // magic + 5 x u32
 constexpr uint32_t kSectionMetadata = 1;
 constexpr uint32_t kSectionLayer = 2;
 constexpr uint32_t kSectionEnd = 3;
-constexpr size_t kBrickVoxels = size_t(sdfcfg::kBrick) * sdfcfg::kBrick * sdfcfg::kBrick;
 constexpr size_t kSplatBytes = 20 * sizeof(float);
-constexpr size_t kBrickBytes = sizeof(int64_t) + kBrickVoxels * sizeof(float) +
-                               kBrickVoxels * sizeof(uint32_t);
 
 // --- CRC32 (IEEE) ------------------------------------------------------------
 struct CrcTable {
@@ -46,9 +43,6 @@ void putU32(std::vector<uint8_t> &out, uint32_t v) {
 void putU64(std::vector<uint8_t> &out, uint64_t v) {
     for (int i = 0; i < 8; ++i)
         out.push_back(uint8_t((v >> (8 * i)) & 0xFF));
-}
-void putI64(std::vector<uint8_t> &out, int64_t v) {
-    putU64(out, static_cast<uint64_t>(v));
 }
 void putF32(std::vector<uint8_t> &out, float v) {
     uint32_t bits = 0;
@@ -88,13 +82,6 @@ struct Reader {
         for (int i = 0; i < 8; ++i)
             v |= uint64_t(p[pos + size_t(i)]) << (8 * i);
         pos += 8;
-        return true;
-    }
-    bool getI64(int64_t &v) {
-        uint64_t u = 0;
-        if (!getU64(u))
-            return false;
-        std::memcpy(&v, &u, sizeof(v));
         return true;
     }
     bool getF32(float &v) {
@@ -179,8 +166,7 @@ std::vector<uint8_t> serializeProject(const ProjectData &data) {
     std::vector<uint8_t> out;
     size_t estimate = kHeaderSize + 16 + 16; // header + metadata prefix + end
     for (const ProjectLayerData &L : data.layers)
-        estimate += 16 + 4 + L.name.size() + 1 + 1 + 4 + L.splats.size() * kSplatBytes + 4 + 4 +
-                    L.oracleBricks.size() * kBrickBytes;
+        estimate += 16 + 4 + L.name.size() + 1 + 1 + 4 + L.splats.size() * kSplatBytes;
     out.reserve(estimate);
 
     // Header (CRC patched at the end over the first 24 bytes).
@@ -208,8 +194,7 @@ std::vector<uint8_t> serializeProject(const ProjectData &data) {
     // Layer sections.
     for (const ProjectLayerData &L : data.layers) {
         std::vector<uint8_t> payload;
-        payload.reserve(4 + L.name.size() + 1 + 1 + 4 + L.splats.size() * kSplatBytes + 4 + 4 +
-                        L.oracleBricks.size() * kBrickBytes);
+        payload.reserve(4 + L.name.size() + 1 + 1 + 4 + L.splats.size() * kSplatBytes);
         putU32(payload, uint32_t(L.name.size()));
         putBytes(payload, reinterpret_cast<const uint8_t *>(L.name.data()), L.name.size());
         payload.push_back(L.visible ? uint8_t(1) : uint8_t(0));
@@ -222,22 +207,6 @@ std::vector<uint8_t> serializeProject(const ProjectData &data) {
                                       sp.normal[0], sp.normal[1], sp.normal[2], sp.ao, sp.relief};
             for (float v : fields)
                 putF32(payload, v);
-        }
-        putF32(payload, L.mergeRadius);
-        // Deterministic: bricks sorted by key ascending (stable for crafted
-        // duplicates, which the reader then rejects).
-        std::vector<ProjectOracleBrick> bricks = L.oracleBricks;
-        std::stable_sort(bricks.begin(), bricks.end(),
-                         [](const ProjectOracleBrick &a, const ProjectOracleBrick &b) {
-                             return a.key < b.key;
-                         });
-        putU32(payload, uint32_t(bricks.size()));
-        for (const ProjectOracleBrick &b : bricks) {
-            putI64(payload, b.key);
-            for (size_t i = 0; i < kBrickVoxels; ++i)
-                putF32(payload, b.brick.dist[i]);
-            for (size_t i = 0; i < kBrickVoxels; ++i)
-                putU32(payload, b.brick.color[i]);
         }
         appendSection(out, kSectionLayer, payload);
     }
@@ -390,43 +359,6 @@ bool deserializeProject(std::span<const uint8_t> data, ProjectData &out, Project
                 sp.relief = f[19];
                 layer.splats.push_back(sp);
             }
-            float mergeRadius = 0.0f;
-            if (!r.getF32(mergeRadius))
-                return fail(ProjectError::InvalidData, "layer section is truncated");
-            if (!std::isfinite(mergeRadius) || mergeRadius < 0.0f)
-                return fail(ProjectError::InvalidData, "layer merge radius is invalid");
-            layer.mergeRadius = mergeRadius;
-            uint32_t brickCount = 0;
-            if (!r.getU32(brickCount))
-                return fail(ProjectError::InvalidData, "layer section is truncated");
-            if (uint64_t(brickCount) * kBrickBytes > uint64_t(r.remaining()))
-                return fail(ProjectError::InvalidData, "oracle brick data overruns its section");
-            layer.oracleBricks.reserve(brickCount);
-            std::unordered_set<int64_t> seenKeys;
-            seenKeys.reserve(brickCount * 2 + 1);
-            for (uint32_t i = 0; i < brickCount; ++i) {
-                ProjectOracleBrick brick;
-                if (!r.getI64(brick.key))
-                    return fail(ProjectError::InvalidData, "oracle brick data is truncated");
-                if (!seenKeys.insert(brick.key).second)
-                    return fail(ProjectError::InvalidData, "duplicate oracle brick key in a layer");
-                for (size_t k = 0; k < kBrickVoxels; ++k) {
-                    if (!r.getF32(brick.brick.dist[k]) || !std::isfinite(brick.brick.dist[k]))
-                        return fail(ProjectError::InvalidData,
-                                    "oracle brick contains a non-finite distance");
-                }
-                for (size_t k = 0; k < kBrickVoxels; ++k) {
-                    if (!r.getU32(brick.brick.color[k]))
-                        return fail(ProjectError::InvalidData, "oracle brick data is truncated");
-                }
-                layer.oracleBricks.push_back(brick);
-            }
-            if (r.remaining() != 0)
-                return fail(ProjectError::InvalidData, "trailing bytes inside a layer section");
-            std::stable_sort(layer.oracleBricks.begin(), layer.oracleBricks.end(),
-                             [](const ProjectOracleBrick &a, const ProjectOracleBrick &b) {
-                                 return a.key < b.key;
-                             });
             tmp.layers.push_back(std::move(layer));
         } else if (id == kSectionEnd) {
             if (plen != 0)
@@ -469,7 +401,6 @@ ProjectData collectProjectData(const SplatLayers &layers) {
         layer.name = L.name;
         layer.visible = L.visible;
         layer.hit = L.hit;
-        layer.mergeRadius = L.oracle.mergeRadius();
         // Splats: bucket-by-bucket with cell keys sorted ascending.
         std::vector<int64_t> keys;
         keys.reserve(L.volume.buckets().size());
@@ -484,15 +415,6 @@ ProjectData collectProjectData(const SplatLayers &layers) {
             const std::vector<Splat> &bucket = L.volume.buckets().at(k);
             layer.splats.insert(layer.splats.end(), bucket.begin(), bucket.end());
         }
-        // Oracle bricks sorted by key ascending.
-        std::vector<int64_t> brickKeys;
-        brickKeys.reserve(L.oracle.bricks().size());
-        for (const auto &kv : L.oracle.bricks())
-            brickKeys.push_back(kv.first);
-        std::sort(brickKeys.begin(), brickKeys.end());
-        layer.oracleBricks.reserve(brickKeys.size());
-        for (int64_t k : brickKeys)
-            layer.oracleBricks.push_back(ProjectOracleBrick{k, L.oracle.bricks().at(k)});
         data.layers.push_back(std::move(layer));
     }
     data.layerCount = uint32_t(data.layers.size());
@@ -509,8 +431,6 @@ bool restoreProjectLayers(SplatLayers &layers, const ProjectData &data) {
         totalSplats += ld.splats.size();
         if (totalSplats > uint64_t(splatcfg::kMaxSplats))
             return false;
-        if (!std::isfinite(ld.mergeRadius) || ld.mergeRadius < 0.0f)
-            return false;
         SplatLayer L;
         L.name = ld.name;
         L.visible = ld.visible;
@@ -519,18 +439,6 @@ bool restoreProjectLayers(SplatLayers &layers, const ProjectData &data) {
             if (!splatFinite(sp))
                 return false;
         L.volume.restoreFromSplats(ld.splats);
-        L.oracle.setMergeRadius(ld.mergeRadius);
-        std::unordered_set<int64_t> seen;
-        seen.reserve(ld.oracleBricks.size() * 2 + 1);
-        for (const ProjectOracleBrick &b : ld.oracleBricks) {
-            if (!seen.insert(b.key).second)
-                return false;
-            for (size_t k = 0; k < kBrickVoxels; ++k)
-                if (!std::isfinite(b.brick.dist[k]))
-                    return false;
-            L.oracle.restoreBrick(b.key, b.brick);
-        }
-        L.oracle.clearDirty();
         restored.push_back(std::move(L));
     }
     const int nextId = data.nextLayerId >= 1 &&

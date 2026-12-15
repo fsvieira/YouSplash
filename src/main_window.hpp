@@ -47,7 +47,7 @@ Q_DECLARE_METATYPE(GlueKind)
 // file (see src/project_io.hpp). Plain values so the JSON (de)serialization in
 // main.cpp, TriangleWindow::applyProjectData and ContextPanel::applySettings
 // share one definition. `quat` is (scalar, x, y, z) matching QQuaternion
-// component order; `tool`/`renderMode`/`tip` are the underlying enum values.
+// component order; `tool`/`renderMode` are the underlying enum values.
 struct ProjectSettings {
     float quat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // (scalar, x, y, z), unit
     float camDist = 3.0f;
@@ -60,7 +60,6 @@ struct ProjectSettings {
     int brushRadius = 8;
     float hardness = 0.7f;
     int brushDepth = splatcfg::kDepthDefault; // Depth 0..100 in Size units (legacy thickness migrates in main.cpp)
-    int tip = 0; // sdf::BrushTip
     float density = 0.5f;
     float fill = splatcfg::kFillDefault;
     float flow = splatcfg::kFlowDefault;
@@ -176,8 +175,6 @@ public:
     void setBrushHardness(float h) { m_brushHardness = h; }
     // Brush Depth (0..100 half-thickness in Size units, Size-independent).
     void setBrushDepth(int d) { m_brushDepth = d < 0 ? 0 : (d > 100 ? 100 : d); }
-    // In-plane profile of an extruded stroke (kept for the canvas stamp).
-    void setBrushTip(sdf::BrushTip t) { m_brushTip = t; }
 
     // --- Splat (3DGS) paint ---------------------------------------------------
     // Spray density (Density slider): 0 = distinct splats, 1 = fuse/solidify.
@@ -201,7 +198,7 @@ public:
 
     // --- Project snapshot/restore (.yousplash) ----------------------------------
     const SplatLayers &layers() const { return m_layers; }
-    // Collect layers/splats/oracles into ProjectData (splatSeed included;
+    // Collect layers/splats into ProjectData (splatSeed included;
     // metadata JSON stays the app layer's job in main.cpp).
     ProjectData collectProjectData() const;
     // Swap in loaded layers (via a validated temporary), cancelling every
@@ -374,14 +371,12 @@ private:
     float m_brushWidthPx = 8.0f;
     float m_brushHardness = 0.7f;
     int m_brushDepth = splatcfg::kDepthDefault; // Depth 0..100 in Size units (Size-independent)
-    sdf::BrushTip m_brushTip = sdf::BrushTip::Circle;
 
     // --- Splat (3DGS) state ---------------------------------------------------
     struct StagingSlot; // defined below
     // Independent splat layers + the composite mirror (visible layers, active
     // forced last) the device buffer is uploaded from. Owns each layer's
-    // SplatVolume (source of truth) and its CPU-only SdfVolume oracle (per-splat
-    // normals/AO; never uploaded/rendered). Qt-free (src/splat_layers.hpp).
+    // SplatVolume (source of truth). Qt-free (src/splat_layers.hpp).
     SplatLayers m_layers;
     float m_splatDensity = 0.5f; // Density slider: spray spacing / fuse
     float m_splatFill = splatcfg::kFillDefault; // Preenchimento: r = fill * refHalfWidth
@@ -593,8 +588,6 @@ public:
     int brushAlpha() const { return m_brushAlpha; }
     float brushHardness() const { return m_brushHardness; }
     int brushDepth() const { return m_brushDepth; }
-    sdf::BrushTip brushTip() const { return m_brushTip; }
-    void setBrushTip(sdf::BrushTip t);
     float splatDensity() const { return m_splatDensity; }
     float splatFill() const { return m_splatFill; }
     float splatFlow() const { return m_splatFlow; }
@@ -757,7 +750,6 @@ private:
     float m_eraseStrength = splatcfg::kEraseStrengthDefault; // Eraser: per-stroke opacity cut
     float m_eraseDepth = splatcfg::kEraseDepthDefault;       // Eraser: band = depth * R
     int m_brushDepth = splatcfg::kDepthDefault; // Depth 0..100 in Size units (Size-independent)
-    sdf::BrushTip m_brushTip = sdf::BrushTip::Circle;
 
     // SplatPaint parameters (mirror to the renderer).
     float m_splatDensity = 0.5f;   // spray density (Densidade)

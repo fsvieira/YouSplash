@@ -2,7 +2,6 @@
 #include "brush_executor.hpp"
 #include "debug_log.hpp"
 #include "mask.hpp"
-#include "math.hpp"
 #include "projection.hpp"
 #include "splat_glue.hpp"
 #include "splat_modifier.hpp"
@@ -51,10 +50,6 @@ static const float  kGlueMaxExtension = 6.0f;    // free-end cap, in brush diame
 static const float  kGlueTaperMin = 0.5f;        // width factor at the free end
 static const float  kGlueMaxPaintDepth = 8.0f;   // safety clamp for ray-plane t
 
-// Blend mode: the C1 smooth-min fillet radius is capped to the empty sentinel
-// (the stroke field saturates at kEmpty, so a larger blend would eat the halo).
-static const float  kBlendMax = sdfcfg::kEmpty;  // 0.01 world (~4 voxels)
-
 // Glue "Suavidade" (smoothness) parameter, s in [0,1]: 0 = the plain clay tube
 // (cord), 1 = a fatter, more buried, more relaxed tube (smooth swell that still
 // fills empty space and never recolors the existing surface). s=0 is bit-for-bit
@@ -73,10 +68,6 @@ static const float  kMetaThreshold   = 0.5f;
 static const size_t kMetaMaxSeeds    = 512;
 
 static const float kDeg2Rad = 3.14159265358979323846f / 180.0f;
-
-// Frames an atlas image/image-view/memory survives after being retired by a growth
-// before it is destroyed.
-static const uint32_t kAtlasRetireFrames = 3;
 
 // Orientation gizmo geometry (device pixels), shared by the draw and hit-test.
 static const float kGizmoOff = 60.0f;     // center offset from top/right edges
@@ -273,41 +264,6 @@ static void proxyGizmoBuild(const QSize &sz, float camDist, const QMatrix4x4 &gh
     g.valid = true;
 }
 
-// Reduce a commit polyline before it reaches the SDF stamp: drop samples that
-// duplicate the last kept point (within half a voxel) and points that are
-// collinear (in-plane, within kEps) with the line from the last kept point to the
-// next sample. Long input strokes (paintTo records every ~radiusPx*0.25 px) thus
-// carry only the geometrically relevant segments into the per-brick slices.
-static void simplifyPolyline(std::vector<sdf::Vec> &pts, const sdf::Vec &nrm)
-{
-    if (pts.size() < 3)
-        return;
-    const float dup2 = (0.5f * sdfcfg::kVoxelSize) * (0.5f * sdfcfg::kVoxelSize);
-    std::vector<sdf::Vec> out;
-    out.reserve(pts.size());
-    out.push_back(pts.front());
-    for (size_t i = 1; i + 1 < pts.size(); ++i) {
-        const sdf::Vec &p = pts[i];
-        const sdf::Vec dlast = p - out.back();
-        if (sdf::dot(dlast, dlast) < dup2)
-            continue; // sub-voxel duplicate
-        // In-plane perpendicular distance from p to the line (out.back(), pts[i+1]).
-        const sdf::Vec dir = pts[i + 1] - out.back();
-        const sdf::Vec w = p - out.back();
-        const sdf::Vec dirIn = dir - nrm * sdf::dot(dir, nrm);
-        const sdf::Vec wIn = w - nrm * sdf::dot(w, nrm);
-        const float dirIn2 = sdf::dot(dirIn, dirIn);
-        const float dist = dirIn2 > 1e-12f ? sdf::length(sdf::cross(wIn, dirIn)) / std::sqrt(dirIn2) : 1e30f;
-        if (dist > sdfcfg::kEps)
-            out.push_back(p);
-    }
-    const sdf::Vec dlast = pts.back() - out.back();
-    if (out.size() == 1 || sdf::dot(dlast, dlast) >= dup2)
-        out.push_back(pts.back());
-    if (out.size() >= 2)
-        pts.swap(out);
-}
-
 // Build the model-space ray for a cursor position. `modelInv` is the inverse of
 // the active mode's model matrix (TriangleWindow::modelMatrix); the camera stays
 // fixed at (0,0,camDist) in world space.
@@ -351,26 +307,6 @@ static bool rayBox(const QVector3D &ro, const QVector3D &rd, const QVector3D &lo
     tN = tn;
     tF = tf;
     return tf > std::max(tn, 0.0f);
-}
-
-// Delta from a point p (inside a brick cell) along unit `rd` to the cell's exit
-// face. Brick cells are indexed in the half-shifted brick grid: cell `bc` spans
-// [bc*bw, (bc+1)*bw] world with bw = kBrick * kVoxelSize, matching the shader's
-// `bc`. Returns a delta from p (never absolute), matching the march-step rule.
-static float brickExitDelta(const QVector3D &p, const QVector3D &rd, const QVector3D &bc)
-{
-    const float bw = float(sdfcfg::kBrick) * sdfcfg::kVoxelSize;
-    const float lo[3] = {bc.x() * bw, bc.y() * bw, bc.z() * bw};
-    const float o[3] = {p.x(), p.y(), p.z()};
-    const float d[3] = {rd.x(), rd.y(), rd.z()};
-    float tExit = std::numeric_limits<float>::infinity();
-    for (int a = 0; a < 3; ++a) {
-        if (std::fabs(d[a]) < 1e-12f)
-            continue;
-        const float bound = d[a] > 0.0f ? lo[a] + bw : lo[a];
-        tExit = std::min(tExit, (bound - o[a]) / d[a]);
-    }
-    return std::max(tExit, 0.0f);
 }
 
 // Extract the 6 world-space frustum planes (Gribb-Hartmann) from a world->clip
@@ -974,7 +910,7 @@ bool PlaneRenderer::commitModifierStroke(const Stroke &s, const QSize &sz, float
                 allPos.push_back(sp.pos[1]);
                 allPos.push_back(sp.pos[2]);
             }
-            const sdf::Vec w = xformPoint(vf.model, sdf::Vec{sp.pos[0], sp.pos[1], sp.pos[2]});
+            const Vec w = xformPoint(vf.model, Vec{sp.pos[0], sp.pos[1], sp.pos[2]});
             float sx = 0.0f, sy = 0.0f;
             if (!projectToMask(vf, w, sx, sy))
                 continue; // at/behind the camera
@@ -2371,7 +2307,7 @@ void PlaneRenderer::commitStroke(bool splatGlue)
 void PlaneRenderer::clearAll()
 {
     cancelTransientStroke();
-    // Drop every layer and its oracle, back to a single empty default layer
+    // Drop every layer, back to a single empty default layer
     // (composite + upload watermark reset inside SplatLayers).
     m_layers.resetToSingleLayer();
 }
@@ -2571,39 +2507,6 @@ void PlaneRenderer::captureAnchor()
     m_anchor = m_hover;
 }
 
-// Pack signed voxel coords into an int64 (21 bits per axis, two's complement),
-// matching the flood-fill keying.
-static int64_t packVoxelCoord(int x, int y, int z)
-{
-    const uint64_t m = (uint64_t(1) << 21) - 1;
-    return int64_t(((uint64_t(uint32_t(x)) & m) << 42) | ((uint64_t(uint32_t(y)) & m) << 21) |
-                   (uint64_t(uint32_t(z)) & m));
-}
-
-// Nearest surface voxel (|dist| < kSurfBand) to the grid coord (sx,sy,sz) in a
-// 5^3 neighbourhood. Returns false when none is within the band.
-static bool nearestSurfaceVoxel(const SdfVolume &vol, int sx, int sy, int sz, int out[3])
-{
-    int bestX = 0, bestY = 0, bestZ = 0;
-    bool haveBest = false;
-    float bestAbs = std::numeric_limits<float>::max();
-    for (int dz = -2; dz <= 2; ++dz)
-        for (int dy = -2; dy <= 2; ++dy)
-            for (int dx = -2; dx <= 2; ++dx) {
-                const int x = sx + dx, y = sy + dy, z = sz + dz;
-                const float a = std::fabs(vol.distAt(x, y, z));
-                if (a < bestAbs) { bestAbs = a; bestX = x; bestY = y; bestZ = z; haveBest = true; }
-            }
-    if (!haveBest || bestAbs > sdfcfg::kSurfBand)
-        return false;
-    out[0] = bestX;
-    out[1] = bestY;
-    out[2] = bestZ;
-    return true;
-}
-
-// Flood fill 6-connected over solid voxels (dist < band: includes the negative
-// interior so the selection has mass) into m_selVoxels.
 // --- Screen-space line overlay (load-bbox + transform gizmo) ---------------
 void PlaneRenderer::lineBegin()
 {
@@ -2657,7 +2560,7 @@ void PlaneRenderer::releaseResources()
 {
     VkDevice dev = m_window->device();
 
-    // The CPU layers (volumes + oracles + composite) persist across a device
+    // The CPU layers (volumes + composite) persist across a device
     // release; only the GPU resources below are torn down. initSplatResources
     // forces a full re-upload so the recreated buffer is refilled.
     m_canvas.clear();
@@ -2818,7 +2721,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     // View normal (model space) and the shared projection frame.
     const QVector3D viewN = modelInv.mapVector(QVector3D(0.0f, 0.0f, 1.0f));
     const QVector3D nView = viewN.lengthSquared() > 1e-8f ? viewN.normalized() : QVector3D(0, 0, 1);
-    const sdf::Vec n{float(nView.x()), float(nView.y()), float(nView.z())};
+    const Vec n{float(nView.x()), float(nView.y()), float(nView.z())};
 
     ViewFrame vf;
     const QMatrix4x4 model = modelInv.inverted();
@@ -2911,8 +2814,8 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         }
         for (size_t i = 0; i < hitNear.size(); ++i) {
             const QVector3D sp(hitNear[i].pos[0], hitNear[i].pos[1], hitNear[i].pos[2]);
-            const sdf::Vec w =
-                xformPoint(vf.model, sdf::Vec{float(sp.x()), float(sp.y()), float(sp.z())});
+            const Vec w =
+                xformPoint(vf.model, Vec{float(sp.x()), float(sp.y()), float(sp.z())});
             float sx = 0.0f, sy = 0.0f;
             if (!projectToMask(vf, w, sx, sy))
                 continue;
@@ -2987,7 +2890,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         }
     }
     const float fieldSigma =
-        std::max(4.0f * sdfcfg::kVoxelSize,
+        std::max(4.0f * splatcfg::kVoxelSize,
                  splatglue::kGlueRobustScaleFrac * (anyContact ? (fmax - fmin) : 0.0f));
     // Contact-plane prior: when contacts exist (including the injected hover
     // midpoint contact above), the void relaxes to a robust plane fitted over
@@ -3044,7 +2947,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
     baseFrame.hasTangent = false; // per-sample tangents are applied in the loop below
     brushexec::DabPlan basePlan = brushexec::resolve(
         intent, wppLogical, float(intent.sizePx), regionAreaLogical, capGlue,
-        2.0f * sdfcfg::kVoxelSize, baseFrame);
+        2.0f * splatcfg::kVoxelSize, baseFrame);
     const int N = basePlan.splats;
     const float cr = float((intent.rgba >> 16) & 0xFFu) / 255.0f;
     const float cg = float((intent.rgba >> 8) & 0xFFu) / 255.0f;
@@ -3217,7 +3120,7 @@ bool PlaneRenderer::commitSplatGlueStroke(const Stroke &s, const QSize &sz, floa
         // and the within-region continuation.
         const float shField = field.at(sx, sy);
         const float sh = hasFront ? std::max(shField, dFront) : shField;
-        sdf::Vec P;
+        Vec P;
         if (!maskPointOnPlane(vf, modelInvArr, n, sh, sx, sy, P))
             continue;
         // Depth budget -> jitter along the camera ray (rd), so the pixel does
@@ -3471,7 +3374,7 @@ void PlaneRenderer::emitSplatCloud(const std::vector<float> &edt, int rw, int rh
     const float regionAreaLogical = kPi * footprintLogical * footprintLogical;
     brushexec::DabPlan basePlan = brushexec::resolve(
         intent, wppLogical, footprintLogical, regionAreaLogical, splatcfg::kMaxSplatsPerStamp,
-        2.0f * sdfcfg::kVoxelSize, frame);
+        2.0f * splatcfg::kVoxelSize, frame);
     // Stamp fit: a stamp smaller than the transverse visual disk shrinks only
     // the transverse sigma (one click = one intent-sized disk).
     brushexec::fitTransverseToFootprint(basePlan, footprintLogical);
@@ -4149,8 +4052,8 @@ void PlaneRenderer::startNextFrame()
         vf.fbW = sz.width();
         vf.fbH = sz.height();
         const QPointF curPx = m_window->lastCursorPx();
-        const sdf::Vec nrm{float(N.x()), float(N.y()), float(N.z())};
-        sdf::Vec Pm;
+        const Vec nrm{float(N.x()), float(N.y()), float(N.z())};
+        Vec Pm;
         const QVector3D C =
             maskPointOnPlane(vf, model.inverted().constData(), nrm, m_glueHoverD, float(curPx.x()),
                              float(curPx.y()), Pm)
@@ -4191,7 +4094,6 @@ QVulkanWindowRenderer *TriangleWindow::createRenderer()
     m_renderer->setBrushWidth(2.0f * m_brushRadius * float(devicePixelRatio()));
     m_renderer->setBrushHardness(m_brushHardness);
     m_renderer->setBrushDepth(m_brushDepth);
-    m_renderer->setBrushTip(m_brushTip);
     m_renderer->setSplatDensity(m_splatDensity);
     m_renderer->setSplatFill(m_splatFill);
     m_renderer->setSplatFlow(m_splatFlow);
@@ -4246,8 +4148,7 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
     // Defensive range checks (main.cpp validates the JSON thoroughly; the
     // codec already validated layers/active/splat finiteness).
     if (settings.tool < 0 || settings.tool > int(Tool::Erase) || settings.renderMode < 0 ||
-        settings.renderMode > int(RenderMode::Neutral) || settings.tip < 0 ||
-        settings.tip > int(sdf::BrushTip::Sphere) || settings.glueKind < 0 ||
+        settings.renderMode > int(RenderMode::Neutral) || settings.glueKind < 0 ||
         settings.glueKind > int(GlueKind::Film))
         return false;
 
@@ -4287,7 +4188,6 @@ bool TriangleWindow::applyProjectData(const ProjectData &data, const ProjectSett
         setBrushRadius(settings.brushRadius);
         setBrushHardness(settings.hardness);
         setBrushDepth(settings.brushDepth);
-        setBrushTip(sdf::BrushTip(settings.tip));
 
         setSplatDensity(settings.density);
         setSplatFill(settings.fill);
@@ -4360,15 +4260,6 @@ void TriangleWindow::setBrushDepth(int d)
     m_brushDepth = qBound(0, d, 100);
     if (m_renderer)
         m_renderer->setBrushDepth(m_brushDepth);
-    markProjectDirty();
-    requestRepaint();
-}
-
-void TriangleWindow::setBrushTip(sdf::BrushTip t)
-{
-    m_brushTip = t;
-    if (m_renderer)
-        m_renderer->setBrushTip(m_brushTip);
     markProjectDirty();
     requestRepaint();
 }
@@ -4852,7 +4743,6 @@ void TriangleWindow::paintTo(const QPointF &pos)
     const float stampHardness = modifier ? 1.0f
                                          : (m_paintFrozen ? m_paintIntent.hardness
                                                           : m_brushHardness);
-    const sdf::BrushTip stampTip = modifier ? sdf::BrushTip::Circle : m_brushTip;
 
     int ix = static_cast<int>(px / static_cast<float>(sz.width()) * cw);
     int iy = static_cast<int>(py / static_cast<float>(sz.height()) * ch);
@@ -4861,7 +4751,7 @@ void TriangleWindow::paintTo(const QPointF &pos)
     const QPointF cur(static_cast<qreal>(ix), static_cast<qreal>(iy));
 
     if (!m_haveLast) {
-        canvas.stamp(ix, iy, radiusPx, stampColor, stampHardness, stampTip, modifier);
+        canvas.stamp(ix, iy, radiusPx, stampColor, stampHardness, modifier);
         m_lastPixel = cur;
         m_haveLast = true;
         return;
@@ -4872,13 +4762,13 @@ void TriangleWindow::paintTo(const QPointF &pos)
     const float dist = std::sqrt(static_cast<float>(d.x() * d.x() + d.y() * d.y()));
     const int steps = static_cast<int>(dist / step);
     if (steps <= 0) {
-        canvas.stamp(ix, iy, radiusPx, stampColor, stampHardness, stampTip, modifier);
+        canvas.stamp(ix, iy, radiusPx, stampColor, stampHardness, modifier);
     } else {
         for (int i = 1; i <= steps; ++i) {
             const float f = static_cast<float>(i) / static_cast<float>(steps);
             const QPointF p = m_lastPixel + d * f;
             canvas.stamp(static_cast<int>(p.x()), static_cast<int>(p.y()), radiusPx, stampColor,
-                         stampHardness, stampTip, modifier);
+                         stampHardness, modifier);
         }
     }
     m_lastPixel = cur;
@@ -5356,7 +5246,7 @@ void TriangleWindow::mouseMoveEvent(QMouseEvent *event)
             brushexec::DabPlan spacingPlan = brushexec::resolve(
                 liveIntent, wppLogicalLive, footprintLogicalLive,
                 3.14159265358979323846f * footprintLogicalLive * footprintLogicalLive,
-                splatcfg::kMaxSplatsPerStamp, 2.0f * sdfcfg::kVoxelSize, brushexec::Frame{});
+                splatcfg::kMaxSplatsPerStamp, 2.0f * splatcfg::kVoxelSize, brushexec::Frame{});
             const float stepLogical = std::max(1.0f, spacingPlan.stampSpacingLogicalPx);
             const float step = std::max(
                 1.0f, stepLogical * dpr * (centerDepth / m_camDist));

@@ -17,12 +17,14 @@
 //   5. union is additive-only (smin, never removes) + Merge fillet (m_mergeRadius).
 
 #include "mask.hpp"
-#include "sdf_volume.hpp"
+#include "splat_config.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
+
+struct MetaSeed2D { float sx = 0.0f, sy = 0.0f, rPx = 0.0f, along = 0.0f; };
 
 namespace spraycfg {
 inline constexpr float  kKernelScale = 2.0f;  // kernel support R = kKernelScale * r
@@ -58,7 +60,7 @@ struct SprayParams {
 // Generated cloud plus the derived quantities (exposed so the gate can assert the
 // anti-blob bounds directly).
 struct SprayResult {
-    std::vector<SdfVolume::MetaSeed2D> seeds;
+    std::vector<MetaSeed2D> seeds;
     float rWorld       = 0.0f;  // world radius of every seed
     float spacingWorld = 0.0f;  // nominal in-plane centre spacing (world)
     int   layers       = 0;     // depth layers per footprint cell
@@ -91,11 +93,11 @@ inline SprayResult sprayGenerate(const float *edt, int w, int h, const SprayPara
         return res; // empty region
 
     const float wpp  = std::max(1e-6f, p.worldPerPx);
-    const float rMin = 2.0f * sdfcfg::kVoxelSize;
+    const float rMin = 2.0f * splatcfg::kVoxelSize;
     const float rMax = std::max(rMin, std::min(0.5f * p.refHalfWidth, spraycfg::kRadiusCap));
-    const float rWorld = sdf::clampf(p.refHalfWidth * (0.25f + 0.5f * p.thickness), rMin, rMax);
+    const float rWorld = std::clamp(p.refHalfWidth * (0.25f + 0.5f * p.thickness), rMin, rMax);
 
-    const float density = sdf::clampf(p.density, 0.0f, 1.0f);
+    const float density = std::clamp(p.density, 0.0f, 1.0f);
     const float spacingFactor =
         spraycfg::kSpacingMax + (spraycfg::kSpacingMin - spraycfg::kSpacingMax) * density;
     float spacingWorld = std::max(1e-6f, rWorld * spacingFactor);
@@ -111,7 +113,7 @@ inline SprayResult sprayGenerate(const float *edt, int w, int h, const SprayPara
 
     const float jitterFrac = spraycfg::kJitterFrac +
                              (spraycfg::kJitterMax - spraycfg::kJitterFrac) *
-                                 sdf::clampf(p.jitter, 0.0f, 1.0f);
+                                 std::clamp(p.jitter, 0.0f, 1.0f);
     const float jitterPx    = jitterFrac * spacingPx;
     const float jitterWorld = jitterFrac * spacingWorld;
 
@@ -139,7 +141,7 @@ inline SprayResult sprayGenerate(const float *edt, int w, int h, const SprayPara
                         along = -p.halfThick + 2.0f * p.halfThick * float(k) / float(layers - 1);
                         along += (sprayHash01(i + 7 * k, j + 13 * k) - 0.5f) * 2.0f * jitterWorld;
                     }
-                    res.seeds.push_back(SdfVolume::MetaSeed2D{sx, sy, rPx, along});
+                    res.seeds.push_back(MetaSeed2D{sx, sy, rPx, along});
                 }
                 if (res.seeds.size() > spraycfg::kMaxSeeds) {
                     overflow = true;
