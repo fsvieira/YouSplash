@@ -1,3 +1,5 @@
+# Qt pin: QT_VERSION in packaging/versions.env (keep in sync with
+# .github/workflows/release.yml so both release artefacts use the same Qt).
 FROM docker.io/dalogik/qt-docker:qt6.12.0-win64-mingw
 
 # Vulkan headers (portable across platforms) + glslangValidator (native Linux ELF,

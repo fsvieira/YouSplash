@@ -4,6 +4,8 @@ build-linux/
 .cache/
 AppDir/
 dist/
+# Transient AppImage staged in the repo root during AppImage packing
+/*.AppImage
 
 # Agent workspace / tooling
 .kilo/

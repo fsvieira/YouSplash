@@ -35,8 +35,15 @@ BUILD="$ROOT/build-linux"
 APPDIR="$ROOT/AppDir"
 DIST="$ROOT/dist"
 
-LINUXDEPLOY_VERSION="${LINUXDEPLOY_VERSION:-1-alpha-20251107-1}"
-LINUXDEPLOY_PLUGIN_QT_VERSION="${LINUXDEPLOY_PLUGIN_QT_VERSION:-1-alpha-20250213-1}"
+# Tool version pins: packaging/versions.env is the source of truth (explicit
+# environment variables still win, e.g. from CI).
+_preset_linuxdeploy="${LINUXDEPLOY_VERSION:-}"
+_preset_linuxdeploy_plugin_qt="${LINUXDEPLOY_PLUGIN_QT_VERSION:-}"
+# shellcheck disable=SC1091
+source "$ROOT/packaging/versions.env"
+LINUXDEPLOY_VERSION="${_preset_linuxdeploy:-$LINUXDEPLOY_VERSION}"
+LINUXDEPLOY_PLUGIN_QT_VERSION="${_preset_linuxdeploy_plugin_qt:-$LINUXDEPLOY_PLUGIN_QT_VERSION}"
+unset _preset_linuxdeploy _preset_linuxdeploy_plugin_qt
 TOOLS="${LINUXDEPLOY_DIR:-$ROOT/.cache/linuxdeploy}"
 LINUXDEPLOY="$TOOLS/linuxdeploy-x86_64.AppImage"
 LINUXDEPLOY_QT="$TOOLS/linuxdeploy-plugin-qt-x86_64.AppImage"
@@ -73,15 +80,17 @@ rm -f "$APPIMAGE"
 
 echo "==> [1/5] Compiling shaders to SPIR-V (host) -> $BUILD/shaders"
 mkdir -p "$BUILD/shaders"
-shopt -s nullglob
-shader_srcs=("$SRC"/shaders/*.vert "$SRC"/shaders/*.frag "$SRC"/shaders/*.comp)
-shopt -u nullglob
-if [ "${#shader_srcs[@]}" -eq 0 ]; then
-  echo "error: no shader sources found under $SRC/shaders" >&2
+# Shader set derived from the YOUSPLASH_SHADERS table in CMakeLists.txt (the
+# single source of truth) -- never glob shaders/, which would ship orphans.
+# shellcheck disable=SC1091
+source "$ROOT/packaging/shader-list.sh"
+mapfile -t shader_files < <(yousplash_shader_files "$ROOT")
+if [ "${#shader_files[@]}" -eq 0 ]; then
+  echo "error: no shaders derived from YOUSPLASH_SHADERS in $ROOT/CMakeLists.txt" >&2
   exit 1
 fi
-for s in "${shader_srcs[@]}"; do
-  glslangValidator -V "$s" -o "$BUILD/shaders/$(basename "$s").spv"
+for s in "${shader_files[@]}"; do
+  glslangValidator -V "$SRC/shaders/$s" -o "$BUILD/shaders/$s.spv"
 done
 
 echo "==> [2/5] Configuring + building yousplash (portable, Release)"
@@ -145,12 +154,12 @@ echo "==> [3/5] Staging AppDir with linuxdeploy (Qt plugin)"
 (cd "$ROOT" && run_linuxdeploy)
 
 echo "==> [4/5] Bundling shaders + licence texts into AppDir"
-mkdir -p "$APPDIR/usr/bin/shaders" "$APPDIR/usr/share/doc/yousplash/licenses"
+mkdir -p "$APPDIR/usr/bin/shaders"
 cp "$BUILD"/shaders/*.spv "$APPDIR/usr/bin/shaders/"
-cp "$ROOT/LICENSE" "$APPDIR/usr/share/doc/yousplash/licenses/LICENSE"
-cp "$ROOT/NOTICE" "$APPDIR/usr/share/doc/yousplash/NOTICE"
-cp "$ROOT/THIRD-PARTY.md" "$APPDIR/usr/share/doc/yousplash/licenses/THIRD-PARTY.md"
-cp "$ROOT/licenses/GPL-3.0.txt" "$ROOT/licenses/LGPL-3.0.txt" "$APPDIR/usr/share/doc/yousplash/licenses/"
+# shellcheck disable=SC1091
+source "$ROOT/packaging/bundle-licenses.sh"
+bundle_licenses "$ROOT" "$APPDIR/usr/share/doc/yousplash/licenses" \
+  "$APPDIR/usr/share/doc/yousplash/NOTICE"
 
 # The Vulkan loader is system-provided (see above): drop any copy linuxdeploy
 # collected, then fail loudly if anything Vulkan-shaped is still bundled.

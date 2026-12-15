@@ -33,7 +33,9 @@ set(SHADER_BINARY_DIR ${CMAKE_BINARY_DIR}/shaders)
 
 # Single source of truth: one entry per shader (name, stage, source file).
 # SHADER_SOURCES and SHADER_SPV are generated from it via foreach, and the
-# add_custom_command COMMAND is built from the same list.
+# add_custom_command COMMAND is built from the same list. The packaging
+# scripts derive their shader lists from this table via
+# packaging/shader-list.sh (yousplash_shader_files) -- do not copy it elsewhere.
 set(YOUSPLASH_SHADERS
     "tex;vert;${SHADER_SOURCE_DIR}/tex.vert"
     "tex;frag;${SHADER_SOURCE_DIR}/tex.frag"

@@ -19,13 +19,14 @@ permissions:
   contents: read
 
 env:
+  # Tool version pins. Source of truth: packaging/versions.env (the local
+  # packaging scripts default from it; the values below must match it).
   # Exact Qt version pinned for the Linux CI build. This matches the Windows
   # cross image (cross/Dockerfile: qt6.12.0-win64-mingw) so both artefacts in
   # a release are built against the same Qt 6.x. Local scripts use the system
   # Qt instead. Bump deliberately, in lockstep with cross/Dockerfile.
   QT_VERSION: "6.12.0"
-  # linuxdeploy and its Qt plugin tag independently; pin both (keep in sync
-  # with packaging/linux/build-appimage.sh defaults).
+  # linuxdeploy and its Qt plugin tag independently; pin both.
   LINUXDEPLOY_VERSION: "1-alpha-20251107-1"
   LINUXDEPLOY_PLUGIN_QT_VERSION: "1-alpha-20250213-1"
 

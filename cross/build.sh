@@ -67,12 +67,15 @@ if [ "$ENGINE" = "podman" ] && [ "$($ENGINE info --format '{{.Host.Security.Root
   CHOWN_SPEC="0:0"
 fi
 
-SHADERS=(
-  tex.vert tex.frag overlay.vert overlay.frag
-  marker.vert marker.frag gizmo.vert gizmo.frag
-  line.vert line.frag sphere.vert sphere.frag
-  splat.vert splat.frag splat_init.comp splat_sort.comp
-)
+# Shader set derived from the YOUSPLASH_SHADERS table in CMakeLists.txt (the
+# single source of truth) -- never copy the list here.
+# shellcheck disable=SC1091
+source "$ROOT/packaging/shader-list.sh"
+mapfile -t SHADERS < <(yousplash_shader_files "$ROOT")
+if [ "${#SHADERS[@]}" -eq 0 ]; then
+  echo "error: no shaders derived from YOUSPLASH_SHADERS in $ROOT/CMakeLists.txt" >&2
+  exit 1
+fi
 
 # The container runs as root and writes root-owned files on the bind mount.
 # Restore host ownership even on failure so the next run can clean up.
@@ -135,11 +138,9 @@ echo "==> [5/6] Bundling licence texts (Qt LGPLv3) + fixing ownership"
 # The Windows folder redistributes Qt DLLs (LGPLv3) next to the .exe, so the
 # release must carry the GPL/LGPL texts and a prominent NOTICE. cp fails the
 # build (set -e) if any of these vendored files goes missing.
-mkdir -p "$DIST/licenses"
-cp "$ROOT/LICENSE" "$DIST/licenses/LICENSE"
-cp "$ROOT/NOTICE" "$DIST/NOTICE"
-cp "$ROOT/THIRD-PARTY.md" "$DIST/licenses/THIRD-PARTY.md"
-cp "$ROOT/licenses/GPL-3.0.txt" "$ROOT/licenses/LGPL-3.0.txt" "$DIST/licenses/"
+# shellcheck disable=SC1091
+source "$ROOT/packaging/bundle-licenses.sh"
+bundle_licenses "$ROOT" "$DIST/licenses" "$DIST/NOTICE"
 fix_owner
 
 echo "==> [6/6] Zipping $ZIP"
