@@ -1,5 +1,7 @@
 # YouSplash
 
+Project site: https://fsvieira.github.io/YouSplash/
+
 YouSplash is an experimental 3D art playground focused on the hands-on
 experience of creating. Paint, sculpt and shape freely, get as messy as
 you want, and enjoy a familiar, tactile creative process inspired by

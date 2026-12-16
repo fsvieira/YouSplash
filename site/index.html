@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouSplash — paint in 3D with persistent splats</title>
+  <meta name="description" content="YouSplash is an experimental 3D painting playground: paint and sculpt with persistent splats, then export to PLY. Watch the tree-on-an-island demo and explore the model in an interactive viewer.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://fsvieira.github.io/YouSplash/">
+  <meta property="og:title" content="YouSplash — paint in 3D with persistent splats">
+  <meta property="og:description" content="Paint, sculpt and shape freely with persistent splats. Watch the demo, orbit the model in your browser, and download for Windows or Linux.">
+  <meta property="og:image" content="https://i.ytimg.com/vi/q8YZIv9ILq4/maxresdefault.jpg">
+  <meta property="og:image:alt" content="YouSplash demo video thumbnail: painting a tree on an island">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="YouSplash — paint in 3D with persistent splats">
+  <meta name="twitter:description" content="Paint, sculpt and shape freely with persistent splats. Watch the demo and explore the model in an interactive viewer.">
+  <meta name="twitter:image" content="https://i.ytimg.com/vi/q8YZIv9ILq4/maxresdefault.jpg">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <img class="hero-icon" src="icon.png" alt="" width="96" height="96">
+      <h1>YouSplash</h1>
+      <p class="tagline">Paint, sculpt and shape in 3D — just a brush, a space to work in, and paint that stays where you lay it down.</p>
+      <p class="hero-actions">
+        <a class="button button-primary" href="https://github.com/fsvieira/YouSplash/releases/latest">Download</a>
+        <a class="button" href="#watch">Watch the demo</a>
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="watch" aria-labelledby="watch-heading">
+      <h2 id="watch-heading">Watch: painting a tree on an island</h2>
+      <div class="frame frame-video">
+        <iframe
+          src="https://www.youtube-nocookie.com/embed/q8YZIv9ILq4?rel=0"
+          title="YouSplash – 3D Painting Demo | Creating a Tree"
+          loading="lazy"
+          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          referrerpolicy="strict-origin-when-cross-origin"
+          allowfullscreen></iframe>
+      </div>
+      <p><a href="https://youtu.be/q8YZIv9ILq4">Watch on YouTube: YouSplash – 3D Painting Demo | Creating a Tree</a></p>
+    </section>
+
+    <section aria-labelledby="viewer-heading">
+      <h2 id="viewer-heading">Explore it yourself</h2>
+      <p>The same tree, as an interactive 3D model. Drag to orbit, scroll to zoom, right-drag to pan.</p>
+      <div class="frame frame-viewer">
+        <iframe
+          src="demo/tree-baked.html"
+          title="Interactive 3D viewer: a painted tree on an island (exported with SuperSplat)"
+          loading="lazy"
+          allowfullscreen></iframe>
+      </div>
+      <p><a href="demo/tree-baked.html" target="_blank" rel="noopener">Open fullscreen</a></p>
+    </section>
+
+    <section aria-labelledby="downloads-heading">
+      <h2 id="downloads-heading">Downloads</h2>
+
+      <h3>Get YouSplash</h3>
+      <p>The latest release is free and portable — no installer:</p>
+      <ul class="download-list">
+        <li>
+          <a href="https://github.com/fsvieira/YouSplash/releases/latest">Windows — portable zip</a>
+          <span class="note">Unzip anywhere and run <code>yousplash.exe</code>.</span>
+        </li>
+        <li>
+          <a href="https://github.com/fsvieira/YouSplash/releases/latest">Linux — AppImage</a>
+          <span class="note">Make it executable and run (<code>chmod +x</code>). Needs a Vulkan driver.</span>
+        </li>
+      </ul>
+
+      <h3>Demo files (v0.1.0)</h3>
+      <p>The tree from the video above, exported from YouSplash:</p>
+      <ul class="download-list">
+        <li>
+          <a href="https://github.com/fsvieira/YouSplash/releases/download/v0.1.0/tree-baked.ply" download>tree-baked.ply</a>
+          <span class="note">7.2 MiB — neutral shading/AO baked into the colour, for unlit viewers. This is the model in the viewer above.</span>
+        </li>
+        <li>
+          <a href="https://github.com/fsvieira/YouSplash/releases/download/v0.1.0/tree-raw.ply" download>tree-raw.ply</a>
+          <span class="note">7.2 MiB — pure colour + normals, for engines that apply their own lighting.</span>
+        </li>
+        <li>
+          <a href="https://github.com/fsvieira/YouSplash/releases/download/v0.1.0/tree-baked.html" download>tree-baked.html</a>
+          <span class="note">4.1 MiB — the standalone SuperSplat viewer above, as a single self-contained file. Open it in any browser.</span>
+        </li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="how-heading">
+      <h2 id="how-heading">How it was made</h2>
+      <ol class="steps">
+        <li><strong>Painted in YouSplash.</strong> The island and tree were painted splat by splat, with no mesh underneath.</li>
+        <li><strong>Exported as PLY.</strong> The visible layers were exported as a standard binary 3DGS PLY, with neutral shading baked into the colour for unlit viewers.</li>
+        <li><strong>Opened in SuperSplat.</strong> <a href="https://superspl.at/">SuperSplat</a> generated the standalone interactive viewer embedded above.</li>
+      </ol>
+    </section>
+
+    <section aria-labelledby="features-heading">
+      <h2 id="features-heading">Features</h2>
+      <ul class="features">
+        <li><strong>Brush with optional glue mode</strong> — paint freely on the camera plane, or snap strokes onto the surface you already painted.</li>
+        <li><strong>Four tools</strong> — Brush, Flatten, Smooth and Eraser for shaping existing paint.</li>
+        <li><strong>Layers</strong> — keep independent paint layers; only the active layer receives new strokes.</li>
+        <li><strong>.yousplash projects</strong> — save and reopen layers, splats, camera and tool settings.</li>
+        <li><strong>PLY export</strong> — export visible layers as a standard binary 3DGS PLY for external viewers.</li>
+        <li><strong>Portable builds</strong> — a self-contained Windows zip and a Linux AppImage in every GitHub Release.</li>
+      </ul>
+      <p>Build instructions, controls and technical details live in the
+        <a href="https://github.com/fsvieira/YouSplash/blob/main/README.md">README</a> and
+        <a href="https://github.com/fsvieira/YouSplash/blob/main/ARCH.md">ARCH.md</a>.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <p>
+        <a href="https://github.com/fsvieira/YouSplash">YouSplash on GitHub</a> ·
+        MIT licensed ·
+        Interactive viewer exported with <a href="https://superspl.at/">SuperSplat</a>
+      </p>
+    </div>
+  </footer>
+</body>
+</html>
